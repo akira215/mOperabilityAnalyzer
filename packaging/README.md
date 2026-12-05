@@ -82,9 +82,12 @@ libraries.
 ## Notes
 
 - **macOS is built by CI, not here.** PyInstaller cannot cross-compile, so the
-  `.app` comes from `.github/workflows/release.yml` (`macos-13` = Intel,
-  `macos-14` = Apple silicon). The bundle is not signed or notarised: the first
-  start needs right-click -> Open, or
+  `.app` comes from `.github/workflows/release.yml` on `macos-13` (Intel). The
+  arm64 images (`macos-14`, `macos-15`) refuse this repository - "The
+  configuration 'macos-14-arm64-us-default' is not supported" - so the job is
+  Intel-only and optional (a slow macOS queue must not hold back a release), and
+  Apple silicon runs the Intel build under Rosetta. The bundle is not signed or
+  notarised: the first start needs right-click -> Open, or
   `xattr -dr com.apple.quarantine MarineOperability.app`.
 - **Windows without Visual Studio.** `make_release.py` retries the CMake
   configure step with the Ninja generator, which is how it builds here.

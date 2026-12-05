@@ -7,7 +7,7 @@ downloadable artifacts of one version, one subfolder per platform.
 | --- | --- |
 | `v0.1.0/windows/` | `MarineOperability-0.1.0-windows-x64.zip` |
 | `v0.1.0/linux/` | `MarineOperability-0.1.0-linux-x64.tar.gz` |
-| `v0.1.0/macos/` | `MarineOperability-0.1.0-macos-*.tar.gz` (Intel and Apple silicon) |
+| `v0.1.0/macos/` | `MarineOperability-0.1.0-macos-x64.tar.gz` (Intel; Apple silicon runs it under Rosetta) |
 | `v0.1.0/SHA256SUMS.txt` | the SHA-256 of every archive of that version |
 
 Every bundle is self-contained: Python, Qt, numpy, pandas and the C++ Markov core

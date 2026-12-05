@@ -8,6 +8,14 @@ name: release
 #
 # Tag a commit to build and publish:   git tag v0.1.0 && git push origin v0.1.0
 # Or run it by hand: Actions -> release -> Run workflow.
+#
+# The macOS job is Intel-only and non-blocking. macos-14 / macos-15 are arm64
+# images and this repository is refused them ("The configuration
+# 'macos-14-arm64-us-default' is not supported"), so the job is cancelled at
+# creation; Apple silicon runs the Intel build under Rosetta. It is also marked
+# optional because Intel macOS runners queue for a long time: a release must
+# not be held hostage by it. A later re-run adds the archive it missed, since
+# publishing is idempotent.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -28,6 +36,9 @@ jobs:
   build:
     name: build ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
+    # An optional platform (macOS) may fail or be unavailable without failing
+    # the run, so the release still carries the platforms that did build.
+    continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,14 +47,13 @@ jobs:
             label: windows-x64
           - os: ubuntu-22.04
             label: linux-x64
-          - os: macos-13 # Intel
+          - os: macos-13 # Intel; the arm64 images are not available here
             label: macos-x64
-          - os: macos-14 # Apple silicon
-            label: macos-arm64
+            optional: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -88,7 +98,7 @@ jobs:
           QT_QPA_PLATFORM: "" # the selftest needs no screen, and neither should CI
         run: python packaging/make_release.py --version "${{ steps.version.outputs.version }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.label }}
           path: releases/
@@ -98,12 +108,14 @@ jobs:
   publish:
     name: publish the GitHub release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    # continue-on-error on an optional platform keeps `build` successful, so this
+    # only skips when Windows or Linux itself failed.
+    if: always() && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: release-*
@@ -114,9 +126,19 @@ jobs:
       - name: Merge the checksums
         shell: bash
         run: |
+          mapfile -t archives < <(find artifacts \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "no archive was built - nothing to publish" >&2
+            exit 1
+          fi
+          printf 'archive: %s\n' "${archives[@]}"
           find artifacts -name SHA256SUMS.txt -exec cat {} + | sort -k2 -u > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      # Idempotent: the first run creates the release, a later re-run replaces
+      # the archives it built and adds the ones the first run could not (a
+      # macOS runner that was unavailable). The checksum file is rebuilt from
+      # those same artifacts, so it never disagrees with what is attached.
       - name: Publish
         shell: bash
         env:
@@ -127,8 +149,14 @@ jobs:
             version="${{ inputs.version }}"
           fi
           mapfile -t files < <(find artifacts \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
-          gh release create "v$version" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Marine Operability Analysis $version" \
-            --notes-file "releases/v$version/RELEASE_NOTES.md" \
-            "${files[@]}" SHA256SUMS.txt
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release v$version exists - uploading what this run built"
+            gh release upload "v$version" --repo "$GITHUB_REPOSITORY" --clobber \
+              "${files[@]}" SHA256SUMS.txt
+          else
+            gh release create "v$version" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Marine Operability Analysis $version" \
+              --notes-file "releases/v$version/RELEASE_NOTES.md" \
+              "${files[@]}" SHA256SUMS.txt
+          fi

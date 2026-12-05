@@ -1,9 +1,9 @@
 # Marine Operability Analysis 0.1.0 - release notes
 
 First packaged release. The application is now distributed as a self-contained
-build for Windows, Linux and macOS (Intel and Apple silicon): Python, Qt, numpy,
-pandas and the C++ Markov core travel inside the archive, so a user needs no
-Python, no Qt and no compiler.
+build for Windows, Linux and macOS (Intel; Apple silicon runs it under Rosetta):
+Python, Qt, numpy, pandas and the C++ Markov core travel inside the archive, so
+a user needs no Python, no Qt and no compiler.
 
 ## What is new in packaging
 
@@ -26,10 +26,14 @@ Python, no Qt and no compiler.
 - **`packaging/linux/install.sh`** - ships in the Linux archive: symlinks
   `~/.local/bin/marine-operability` (the name the desktop entry's `Exec=` uses),
   installs the hicolor icons and the `.desktop` file, and refreshes the caches.
-- **`.github/workflows/release.yml`** - builds `windows-latest`, `ubuntu-22.04`,
-  `macos-13` and `macos-14` (PyInstaller cannot cross-compile, so the macOS
-  artifact has to come from a Mac), merges the per-platform checksums and, on a
-  `v*` tag, publishes a GitHub release with all four archives.
+- **`.github/workflows/release.yml`** - builds `windows-latest`, `ubuntu-22.04`
+  and `macos-13` (PyInstaller cannot cross-compile, so the macOS artifact has to
+  come from a Mac), merges the per-platform checksums and, on a `v*` tag,
+  publishes a GitHub release. The macOS job is Intel-only - the arm64 images
+  refuse this repository, so Apple silicon runs the Intel build under Rosetta -
+  and optional, so a macOS runner that is slow or unavailable cannot hold back
+  the Windows and Linux archives. Publishing is idempotent: a re-run adds the
+  archive an earlier run could not build.
 
 ## Verification: `--selftest` and `--version`
 

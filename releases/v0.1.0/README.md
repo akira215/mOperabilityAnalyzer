@@ -10,8 +10,11 @@ there is nothing to install before starting it.
 | --- | --- | --- |
 | Windows 10 / 11 (x64) | `windows/MarineOperability-0.1.0-windows-x64.zip` | unzip anywhere, run `MarineOperability.exe` |
 | Linux (x64) | `linux/MarineOperability-0.1.0-linux-x64.tar.gz` | untar, run `./MarineOperability/MarineOperability` or `./install.sh` for a menu entry |
-| macOS 11+ (Intel) | `macos/MarineOperability-0.1.0-macos-x64.tar.gz` | untar, open `MarineOperability.app` |
-| macOS 11+ (Apple silicon) | `macos/MarineOperability-0.1.0-macos-arm64.tar.gz` | untar, open `MarineOperability.app` |
+| macOS 11+ (Intel) | `macos/MarineOperability-0.1.0-macos-x64.tar.gz` | untar, open `MarineOperability.app`; Apple silicon runs this build under Rosetta |
+
+The macOS archive is built by CI on an Intel runner. If a platform's archive is
+missing here, its runner was unavailable in the publishing run - re-running the
+workflow adds it without touching the others.
 
 `SHA256SUMS.txt` holds the checksum of every archive:
 
