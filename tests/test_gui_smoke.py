@@ -1,0 +1,3596 @@
+import os
+
+# Must be set before QApplication is created (headless CI / no display).
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCharts import QValueAxis
+from PySide6.QtCore import QDate, QItemSelectionModel, QPoint, Qt
+from PySide6.QtGui import QContextMenuEvent, QFontMetrics, QPalette
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QGroupBox,
+    QHeaderView,
+    QMessageBox,
+    QPushButton,
+)
+
+from app.analysis import daily
+from app.analysis.exceedance import monthly_exceedance
+from app.analysis.linked import year_days
+from app.bridge.markov_core import MarkovCoreError, locate_library
+from app.models.activity import Activity, HsTpTable, Link, LinkKind
+from app.models.sequence import TaskSequence
+from app.models.metocean import (
+    NOT_AVAILABLE,
+    CsvLayout,
+    MetoceanSeries,
+    find_gaps,
+    read_head_lines,
+)
+from app.views import daily_chart, downtime_chart
+from app.views.activity_dialog import ActivityDialog
+from app.views.csv_layout_dialog import CsvLayoutDialog
+from app.views.exceedance_chart import (
+    MONTH_COLORS,
+    MONTH_LINE_WIDTH,
+    SWATCH_SIZE,
+    X_LABEL_GAP,
+    X_TICK_FACTORS,
+    Y_AXIS_TICK_COUNT,
+    Y_LOG_MINOR_TICK_COUNT,
+    YEAR_COLOR,
+    YEAR_LINE_WIDTH,
+    choose_log_floor,
+    choose_x_tick_factor,
+)
+from app.views.exceedance_table_model import (
+    FIRST_MONTH_COLUMN,
+    LAST_MONTH_COLUMN,
+    LOWER_COLUMN,
+    RANGE_HEADER_ROLE,
+    UPPER_COLUMN,
+    YEAR_COLUMN,
+    ExceedanceTableModel,
+)
+from app.views.exceedance_view import BoundHeader, YearDividerDelegate
+from app.views.heat import HEAT_COLOR, HEAT_MAXIMUM_ALPHA
+from app.views.hstp_grid import HsTpGrid
+from app.views.hstp_table_model import (
+    FIRST_TP_COLUMN,
+    TP_BOUNDS_ROLE,
+    TP_CAPTION_ROLE,
+)
+from app.views.hstp_view import HsTpHeader, TotalRuleDelegate
+from app.views.main_window import MainWindow
+from app.views.sequence_model import GRID_COLUMN
+from app.views.task_detail import HsTpDialog
+
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+def test_main_window_builds(qapp):
+    window = MainWindow()
+    assert window.tabs.count() == 5
+    for position in range(window.tabs.count()):
+        assert window.tabs.tabText(position).startswith(f"{position + 1}.")
+    # The two analysis tabs sit directly after the import tab, in that order.
+    assert window.tabs.tabText(1) == "2. Exceedance analysis"
+    assert window.tabs.indexOf(window.exceedance_view) == 1
+    assert window.tabs.tabText(2) == "3. Hs / Tp"
+    assert window.tabs.indexOf(window.hstp_view) == 2
+    assert window.tabs.indexOf(window.activity_view) == 3
+    assert window.tabs.indexOf(window.downtime_view) == 4
+    assert window.tabs.tabText(4) == "5. Downtime (sequence)"
+    window.close()
+
+
+def test_import_file_buttons_need_a_file(qapp, tmp_path):
+    """*Rows...* and *Load & validate* stay disabled (grey) until a file is chosen."""
+    csv = tmp_path / "chosen.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=2, freq="h"),
+            "Hs": [1.0, 1.1],
+        }
+    ).to_csv(csv, index=False)
+
+    window = MainWindow()
+    view = window.import_view
+    # Nothing to act on yet: disabled, and Qt greys the label out (disabled group
+    # of the palette differs from the active one, on every style).
+    for button in (view.rows_button, view.load_button):
+        assert button.isEnabled() is False
+        palette = button.palette()
+        assert palette.color(
+            QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText
+        ) != palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText)
+
+    view.path_edit.setText(str(csv))
+    assert view.rows_button.isEnabled() is True
+    assert view.load_button.isEnabled() is True
+
+    # A chosen file that cannot be loaded keeps the buttons usable, so the mapping
+    # can be corrected and the load retried.
+    bad = tmp_path / "bad.csv"
+    bad.write_text("not,a,metocean,file\n1,2,3,4\n", encoding="utf-8")
+    view.path_edit.setText(str(bad))
+    assert view.load_button.isEnabled() is True
+
+    view.path_edit.clear()
+    assert view.rows_button.isEnabled() is False
+    assert view.load_button.isEnabled() is False
+    window.close()
+
+
+def test_import_preview_populates(qapp):
+    window = MainWindow()
+    n = 3
+    series = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=n, freq="h"),
+        hs=np.array([1.0, 1.1, 1.2]),
+        tp=np.array([6.0, 6.5, 7.0]),
+        wind_speed=np.array([5.0, 6.0, 7.0]),
+    )
+    window.import_view._populate_preview(series)
+    model = window.import_view.preview_model
+    assert model.rowCount() == n
+    assert model.columnCount() == 4  # no current column
+    assert model.headerData(1, Qt.Orientation.Horizontal) == "Hs (m)"
+    assert model.data(model.index(2, 1)) == "1.20"
+    window.close()
+
+
+def test_import_column_mapping_suggests_columns(qapp, tmp_path):
+    csv = tmp_path / "mapping.csv"
+    pd.DataFrame(
+        {
+            "time": pd.date_range("2020-01-01", periods=2, freq="h"),
+            "SWH": [1.0, 1.2],
+            "Tp": [6.0, 7.0],
+            "wind": [5.0, 6.0],
+        }
+    ).to_csv(csv, index=False)
+
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    assert view._prepare_mapping() is True
+
+    assert view.column_combos["timestamp"].currentText() == "time"
+    assert view.column_combos["hs"].currentText() == "SWH"
+    assert view.column_combos["tp"].currentText() == "Tp"
+    assert view.column_combos["wind_speed"].currentText() == "wind"
+    assert (
+        view.column_combos["current_speed"].currentText()
+        == view.NOT_AVAILABLE_LABEL
+    )
+
+    mapping = view._selected_column_map()
+    assert mapping["timestamp"] == "time"
+    assert mapping["hs"] == "SWH"
+    assert mapping["current_speed"] == NOT_AVAILABLE
+    window.close()
+
+
+def test_import_missing_variable_is_marked_not_available(qapp, tmp_path):
+    csv = tmp_path / "no_wind.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=2, freq="h"),
+            "hs": [1.0, 1.2],
+            "tp": [6.0, 7.0],
+        }
+    ).to_csv(csv, index=False)
+
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.series is not None
+    assert view.series.wind_speed is None
+    assert view.series.has_errors is False
+    assert view.series.has_warnings is True
+    assert view.preview_model.columnCount() == 3  # timestamp, hs, tp
+    assert view.preview_model.rowCount() == 2
+    window.close()
+
+
+def _write_two_wave_columns(tmp_path):
+    """CSV where the wave height column can be rebound to a second candidate."""
+    csv = tmp_path / "rebind.csv"
+    pd.DataFrame(
+        {
+            "time": pd.date_range("2020-01-01", periods=3, freq="h"),
+            "SWH": [1.0, 1.2, 1.4],
+            "Hm0": [9.0, 9.5, 9.9],
+            "Tp": [6.0, 6.5, 7.0],
+            "wind": [5.0, 5.5, 6.0],
+        }
+    ).to_csv(csv, index=False)
+    return csv
+
+
+def test_import_rebinding_column_updates_preview(qapp, tmp_path):
+    """Changing a combo after loading must re-map and refresh the preview."""
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+
+    assert view.series.hs[0] == pytest.approx(1.0)
+    assert view.preview_model.columnCount() == 4
+
+    view.column_combos["hs"].setCurrentText("Hm0")  # no "Load" click needed
+
+    assert view.series.hs[0] == pytest.approx(9.0)
+    assert view.preview_model.data(view.preview_model.index(0, 1)) == "9.00"
+    assert "with warnings" in view.status_label.text()
+    window.close()
+
+
+def test_import_not_available_updates_preview(qapp, tmp_path):
+    """Marking wind as 'Not available' must drop its column and record a warning."""
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+    assert view.preview_model.columnCount() == 4
+
+    view.column_combos["wind_speed"].setCurrentText(view.NOT_AVAILABLE_LABEL)
+
+    assert view.series.wind_speed is None
+    assert view.preview_model.columnCount() == 3
+    assert view.preview_model.field_names == ["hs", "tp"]
+    assert view.series.has_warnings is True
+    window.close()
+
+
+def test_import_preview_shows_every_row(qapp, tmp_path):
+    """The preview must not be capped: every sample of the file is available."""
+    csv = tmp_path / "long.csv"
+    n = 5000
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=n, freq="h"),
+            "hs": np.linspace(0.5, 3.5, n),
+            "tp": np.linspace(4.0, 12.0, n),
+        }
+    ).to_csv(csv, index=False)
+
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.preview_model.rowCount() == n
+    last = view.preview_model.rowCount() - 1
+    assert view.preview_model.data(view.preview_model.index(last, 1)) == "3.50"
+    window.close()
+
+
+def test_import_preview_headers_name_the_source_column(qapp, tmp_path):
+    """Each preview header states which CSV column the values come from."""
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+
+    headers = [
+        view.preview_model.headerData(column, Qt.Orientation.Horizontal)
+        for column in range(view.preview_model.columnCount())
+    ]
+    assert headers == [
+        "Timestamp [time]",
+        "Hs (m) [SWH]",
+        "Tp (s) [Tp]",
+        "Wind (m/s) [wind]",
+    ]
+
+    # The bracket follows the binding, not the original suggestion.
+    view.column_combos["hs"].setCurrentText("Hm0")
+    assert (
+        view.preview_model.headerData(1, Qt.Orientation.Horizontal) == "Hs (m) [Hm0]"
+    )
+    window.close()
+
+
+def _section_total(view) -> int:
+    """Sum of the preview column widths."""
+    header = view.preview.horizontalHeader()
+    return sum(
+        header.sectionSize(column) for column in range(view.preview_model.columnCount())
+    )
+
+
+class _RecordingMenu:
+    """Stands in for the context menu so a test never blocks on ``exec()``."""
+
+    def __init__(self, opened: list) -> None:
+        self._opened = opened
+
+    def exec(self, position) -> None:
+        self._opened.append(position)
+        return None
+
+
+def test_import_preview_columns_fill_the_visible_width(qapp, tmp_path):
+    """The columns fill the visible width; a drag only moves those on its right."""
+    window = MainWindow()
+    # Shown so the pane resizes actually reach the view (as in the running app).
+    window.show()
+    qapp.processEvents()
+    view = window.import_view
+    view.preview.resize(900, 400)
+    qapp.processEvents()
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+    qapp.processEvents()
+
+    header = view.preview.horizontalHeader()
+    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Interactive
+    assert header.stretchLastSection() is False
+
+    viewport_width = view.preview.viewport().width()
+    assert viewport_width > 0
+    assert _section_total(view) == viewport_width  # no dead space, no scrollbar
+
+    column_count = view.preview_model.columnCount()
+    assert column_count == 4
+    minimum = view._MIN_COLUMN_WIDTH
+
+    def widths() -> list[int]:
+        return [header.sectionSize(column) for column in range(column_count)]
+
+    # Dragging a boundary moves the columns on its right only: the dragged column
+    # keeps the width it was given, the columns on the left do not move at all and
+    # the total stays the visible width.
+    table_width = view.preview.width()
+    before = widths()
+    header.resizeSection(1, 320)
+
+    after = widths()
+    assert after[1] == 320  # the dragged column keeps its new width
+    assert after[0] == before[0]  # the column on the left is untouched
+    assert after[2] < before[2] and after[3] < before[3]  # the right ones give way
+    assert after[2] + after[3] == before[2] + before[3] - (320 - before[1])
+    assert _section_total(view) == viewport_width
+    assert view.preview.width() == table_width  # the table itself did not change
+
+    # The last column has no neighbour on its right, so it borrows from the others.
+    last = header.sectionSize(column_count - 1)
+    header.resizeSection(column_count - 1, last + 60)
+    assert header.sectionSize(column_count - 1) == last + 60
+    assert _section_total(view) == viewport_width
+
+    # An over-wide drag stops once the right columns reach their minimum width.
+    header.resizeSection(0, viewport_width)
+    squeezed = widths()
+    assert squeezed[0] < viewport_width
+    assert all(width >= minimum for width in squeezed)
+    assert _section_total(view) == viewport_width
+
+    # A user-adjusted width survives a re-bind of another column.
+    kept = widths()
+    view.column_combos["hs"].setCurrentText("Hm0")
+    assert widths() == kept
+    assert _section_total(view) == viewport_width
+
+    # Widening the pane stretches every column and still fills it exactly.
+    view.preview.resize(viewport_width + 500, 400)
+    qapp.processEvents()
+    assert view.preview.viewport().width() > viewport_width
+    assert _section_total(view) == view.preview.viewport().width()
+    assert widths()[0] > squeezed[0]
+    window.close()
+
+
+def test_import_delete_from_row_number_column(qapp, tmp_path):
+    """Right-clicking a row number offers the same delete menu as a cell."""
+    window = MainWindow()
+    window.show()
+    qapp.processEvents()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+    qapp.processEvents()
+
+    header = view.preview.verticalHeader()
+    assert header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+
+    # Record where the menu opens instead of showing (and blocking on) it.
+    opened = []
+    view._preview_menu = lambda: _RecordingMenu(opened)
+
+    def right_click(position: QPoint) -> None:
+        """Send what the window system sends for a right-button click."""
+        event = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, position, header.mapToGlobal(position)
+        )
+        qapp.sendEvent(header, event)
+
+    assert header.sectionSize(2) > 0
+    middle = header.sectionViewportPosition(2) + header.sectionSize(2) // 2
+    right_click(QPoint(header.width() // 2, middle))
+
+    assert view._selected_preview_rows() == [2]  # the clicked row number
+    assert len(opened) == 1
+
+    # A row that is already selected keeps the whole selection, so several rows can
+    # be deleted from the row numbers just like from the cells.
+    flags = (
+        QItemSelectionModel.SelectionFlag.Select
+        | QItemSelectionModel.SelectionFlag.Rows
+    )
+    view.preview.selectRow(0)
+    view.preview.selectionModel().select(view.preview_model.index(2, 0), flags)
+    assert view._selected_preview_rows() == [0, 2]
+
+    right_click(QPoint(header.width() // 2, middle))
+    assert view._selected_preview_rows() == [0, 2]
+
+    # Right-clicking the empty space below the last row keeps the selection and
+    # still opens the menu.
+    bottom = header.sectionViewportPosition(2) + header.sectionSize(2)
+    assert bottom < header.height()
+    right_click(QPoint(header.width() // 2, header.height() - 2))
+    assert view._selected_preview_rows() == [0, 2]
+    assert len(opened) == 3
+
+    view._delete_selected_rows()
+    assert view.preview_model.rowCount() == 1
+    assert "2 row(s) deleted" in view.status_label.text()
+    window.close()
+
+
+def test_import_delete_selected_rows(qapp, tmp_path):
+    """Right-click deletion drops the sample from the series, not from the file."""
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+    original = list(view.series.timestamps)
+    assert view.preview_model.rowCount() == 3
+
+    view.preview.selectRow(1)
+    menu = view._preview_menu()
+    delete = menu.actions()[0]
+    assert delete.isEnabled() is True
+    assert "1" in delete.text()
+    delete.trigger()
+
+    assert view.preview_model.rowCount() == 2
+    assert len(view.series) == 2
+    assert list(view.series.timestamps) == [original[0], original[2]]
+    assert "1 row(s) deleted" in view.status_label.text()
+    # The CSV on disk is untouched.
+    assert len(pd.read_csv(_write_two_wave_columns(tmp_path))) == 3
+
+    # Deleting survives re-binding another column (same rows stay excluded).
+    view.column_combos["hs"].setCurrentText("Hm0")
+    assert view.preview_model.rowCount() == 2
+    np.testing.assert_allclose(view.series.hs, [9.0, 9.9])
+    window.close()
+
+
+def test_import_restore_deleted_rows(qapp, tmp_path):
+    """The context menu can undo every deletion."""
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+
+    view.preview.selectRow(0)
+    view._delete_selected_rows()
+    assert view.preview_model.rowCount() == 2
+
+    restore = view._preview_menu().actions()[1]
+    assert restore.isEnabled() is True
+    restore.trigger()
+
+    assert view._excluded_rows == set()
+    assert view.preview_model.rowCount() == 3
+    assert view.status_label.text().count("deleted") == 0
+    window.close()
+
+
+def test_import_delete_keeps_at_least_one_row(qapp, tmp_path):
+    """Selecting everything is refused instead of emptying the series."""
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+
+    view.preview.selectAll()
+    view._delete_selected_rows()
+
+    assert view.preview_model.rowCount() == 3
+    assert "nothing was deleted" in view.status_label.text()
+    window.close()
+
+
+def test_import_save_edited_table(qapp, tmp_path, monkeypatch):
+    """Saving writes the edited table: renamed columns, deleted rows left out."""
+    csv = tmp_path / "native.csv"
+    pd.DataFrame(
+        {
+            "DATE": pd.date_range("2020-01-01", periods=4, freq="h"),
+            "VWH$": [1.0, 1.2, 1.4, 1.6],
+            "VTPK": [6.0, 6.5, 7.0, 7.5],
+            "WSPD": [5.0, 5.5, 6.0, 6.5],
+            "VCAR": [0.1, 0.2, 0.3, 0.4],
+        }
+    ).to_csv(csv, index=False)
+
+    window = MainWindow()
+    view = window.import_view
+    assert view.save_button.isEnabled() is False
+    assert view._save_table() is None  # nothing loaded: nothing is written
+    assert "Load a metocean file" in view.status_label.text()
+
+    view.path_edit.setText(str(csv))
+    view._load()
+    assert view.save_button.isEnabled() is True
+
+    # The dialog opens beside the imported file, under "<file>_rd.csv".
+    suggested = view._default_save_path()
+    assert suggested == tmp_path / "native_rd.csv"
+
+    # Delete a sample, then save to the proposed place.
+    view.preview.selectRow(1)
+    view._delete_selected_rows()
+    assert view.preview_model.rowCount() == 3
+
+    asked: dict[str, str] = {}
+
+    def fake_save_dialog(parent, caption, path, filters):
+        asked.update(caption=caption, suggested=path, filters=filters)
+        return str(suggested), "CSV files (*.csv)"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(fake_save_dialog))
+    saved = view._save_table()
+
+    assert saved == suggested
+    assert asked["suggested"] == str(suggested)
+    assert "*.csv" in asked["filters"]
+    assert "Saved 3 row(s) to native_rd.csv" in view.status_label.text()
+
+    written = pd.read_csv(saved)
+    assert list(written.columns) == [
+        "timestamp",
+        "Hs",
+        "Tp",
+        "Windspeed",
+        "Current",
+    ]
+    np.testing.assert_allclose(written["Hs"], [1.0, 1.4, 1.6])
+    np.testing.assert_allclose(written["Current"], [0.1, 0.3, 0.4])
+    first = pd.Timestamp(written["timestamp"].iloc[0])
+    assert first == pd.Timestamp("2020-01-01 00:00")
+
+    # The imported file is untouched, and the written one imports again. The deleted
+    # sample really is gone, so the reloaded file reports the resulting time gap
+    # instead of silently shifting the remaining timestamps.
+    assert len(pd.read_csv(csv)) == 4
+    view.path_edit.setText(str(saved))
+    view._load()
+    assert view.preview_model.rowCount() == 3
+    assert view.column_combos["hs"].currentText() == "Hs"
+    assert any("gap" in issue.message.lower() for issue in view.series.issues)
+    window.close()
+
+
+def test_import_save_is_cancellable_and_reports_errors(qapp, tmp_path, monkeypatch):
+    """Cancelling writes nothing; an unwritable target is reported, not raised."""
+    csv = _write_two_wave_columns(tmp_path)
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *args: ("", ""))
+    )
+    assert view._save_table() is None
+    assert [path.name for path in tmp_path.iterdir()] == ["rebind.csv"]
+
+    unreachable = tmp_path / "missing-dir" / "out.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *args: (str(unreachable), "")),
+    )
+    errors: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "critical", staticmethod(lambda *args: errors.append(args[2]))
+    )
+    assert view._save_table() is None
+    assert errors and "Unable to write" in errors[0]
+    assert unreachable.is_file() is False
+    window.close()
+
+
+def _write_two_months(tmp_path):
+    """Two hourly samples in January and two in July, for the analysis tab."""
+    csv = tmp_path / "seasons.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(
+                [
+                    "2020-01-01 00:00",
+                    "2020-01-01 01:00",
+                    "2020-07-01 00:00",
+                    "2020-07-01 01:00",
+                ]
+            ),
+            "hs": [1.0, 3.0, 2.0, 4.0],
+            "tp": [6.0, 7.0, 6.0, 7.0],
+            "wind": [5.0, 15.0, 10.0, 20.0],
+            "current": [0.1, 0.3, 0.2, 0.4],
+        }
+    ).to_csv(csv, index=False)
+    return csv
+
+
+def _load_two_months(window, tmp_path):
+    """Import the two-month file and return the analysis view."""
+    window.import_view.path_edit.setText(str(_write_two_months(tmp_path)))
+    window.import_view._load()
+    return window.exceedance_view
+
+
+def _swatch_color(box) -> str:
+    """Colour of the square a legend check box shows in front of its curve name."""
+    icon = box.icon()
+    assert icon.isNull() is False, box.text()
+    image = icon.pixmap(SWATCH_SIZE, SWATCH_SIZE).toImage()
+    return image.pixelColor(SWATCH_SIZE // 2, SWATCH_SIZE // 2).name()
+
+
+def test_exceedance_tab_starts_empty(qapp):
+    window = MainWindow()
+    view = window.exceedance_view
+    assert view.series is None
+    assert view.field_combo.count() == 0
+    assert view.table_model.rowCount() == 0
+    assert "Load a metocean file" in view.summary_label.text()
+    # The month picker is gone: the table now spans every month by itself.
+    assert not hasattr(view, "month_combo")
+    # Nothing to choose from and nothing to step before a file is loaded.
+    assert view.field_combo.isEnabled() is False
+    assert view.step_spin.isEnabled() is False
+    window.close()
+
+
+def test_exceedance_tab_offers_only_the_variables_of_the_file(qapp, tmp_path):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+
+    assert [view.field_combo.itemText(i) for i in range(view.field_combo.count())] == [
+        "Hs (m)",
+        "Windspeed (m/s)",
+        "Current (m/s)",
+    ]
+    assert [view.field_combo.itemData(i) for i in range(view.field_combo.count())] == [
+        "hs",
+        "wind_speed",
+        "current_speed",
+    ]
+    assert view.field_combo.currentData() == "hs"  # Hs first, as in the preview
+
+    # A file without current offers two variables only.
+    csv = tmp_path / "no_current.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=2, freq="h"),
+            "Hs": [1.0, 2.0],
+            "Windspeed": [5.0, 6.0],
+        }
+    ).to_csv(csv, index=False)
+    window.import_view.path_edit.setText(str(csv))
+    window.import_view._load()
+
+    assert [view.field_combo.itemText(i) for i in range(view.field_combo.count())] == [
+        "Hs (m)",
+        "Windspeed (m/s)",
+    ]
+    assert view.field_combo.currentData() == "hs"  # the choice is kept
+    window.close()
+
+
+def _cell(view, row, column):
+    """Displayed text of an exceedance cell, as the table shows it."""
+    model = view.table_model
+    return model.data(model.index(row, column))
+
+
+def _header(view, column):
+    """Header text of an exceedance column."""
+    return view.table_model.headerData(column, Qt.Orientation.Horizontal)
+
+
+def _caption(view):
+    """Caption the header draws once over the two bound columns."""
+    return view.table_model.headerData(
+        LOWER_COLUMN, Qt.Orientation.Horizontal, RANGE_HEADER_ROLE
+    )
+
+
+def _month_headers(view):
+    """Header text of the twelve month columns."""
+    return [
+        _header(view, column)
+        for column in range(FIRST_MONTH_COLUMN, LAST_MONTH_COLUMN + 1)
+    ]
+
+
+
+def test_exceedance_step_starts_at_the_default_of_the_variable(qapp, tmp_path):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+
+    assert view.field_combo.isEnabled() is True
+    assert view.step_spin.isEnabled() is True
+    assert view.step_spin.value() == pytest.approx(0.25)  # Hs
+    assert view.step_label.text() == "Range step (m):"
+
+    # Each variable brings its own default, and its own unit in the label.
+    view.field_combo.setCurrentIndex(view.field_combo.findData("wind_speed"))
+    assert view.step_spin.value() == pytest.approx(0.5)
+    assert view.step_label.text() == "Range step (m/s):"
+    view.field_combo.setCurrentIndex(view.field_combo.findData("current_speed"))
+    assert view.step_spin.value() == pytest.approx(0.5)
+
+    # A typed step is used as-is: 1 m over a 4 m maximum gives 5 ranges.
+    view.field_combo.setCurrentIndex(view.field_combo.findData("hs"))
+    view.step_spin.setValue(1.0)
+    assert view.analysis.step == pytest.approx(1.0)
+    assert view.table_model.rowCount() == 5  # 0-1 ... 4-5
+    assert _cell(view, 0, LOWER_COLUMN) == "0"
+    assert _cell(view, 0, UPPER_COLUMN) == "1"
+
+    # Re-analysing the same variable (a re-binding, a deleted row) keeps the step.
+    window.import_view.preview.selectRow(0)  # the 1.0 m January sample
+    window.import_view._delete_selected_rows()
+    assert view.step_spin.value() == pytest.approx(1.0)
+    assert view.table_model.rowCount() == 5  # still 0-1 ... 4-5
+    # 3-4 now holds all of January.
+    assert _cell(view, 3, FIRST_MONTH_COLUMN) == "100.00"
+    window.close()
+
+
+
+
+def test_exceedance_table_has_a_column_per_month_plus_the_year(qapp, tmp_path):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+
+    analysis = view.analysis
+    assert analysis is not None
+    assert analysis.field_name == "hs"
+    assert analysis.step == 0.25
+    assert analysis.sample_count == 4  # January and July
+    assert analysis.maximum == 4.0
+    assert view.table_model.columnCount() == 15  # 2 bounds + 12 months + year
+    assert view.table_model.rowCount() == analysis.band_count == 17
+
+    # The two bound columns share one caption instead of a "range" header.
+    assert _header(view, LOWER_COLUMN) == ""
+    assert _header(view, UPPER_COLUMN) == ""
+    assert _caption(view) == "Hs (m)"
+    assert _month_headers(view) == [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    assert _header(view, YEAR_COLUMN) == "Year"
+
+    january = FIRST_MONTH_COLUMN
+    february = FIRST_MONTH_COLUMN + 1
+    july = FIRST_MONTH_COLUMN + 6
+    assert (_cell(view, 0, LOWER_COLUMN), _cell(view, 0, UPPER_COLUMN)) == (
+        "0",
+        "0.25",
+    )
+    assert (_cell(view, 1, LOWER_COLUMN), _cell(view, 1, UPPER_COLUMN)) == (
+        "0.25",
+        "0.5",
+    )
+    assert (_cell(view, 16, LOWER_COLUMN), _cell(view, 16, UPPER_COLUMN)) == (
+        "4",
+        "4.25",
+    )  # the last range holds the maximum
+    # January holds 1.0 and 3.0 m, July 2.0 and 4.0 m: 50 % in each of their ranges.
+    assert _cell(view, 4, january) == "50.00"  # 1-1.25, January
+    assert _cell(view, 12, january) == "50.00"  # 3-3.25, January
+    assert _cell(view, 8, july) == "50.00"  # 2-2.25, July
+    assert _cell(view, 16, july) == "50.00"  # 4-4.25, July
+    # A month without samples says so instead of claiming 0 %.
+    assert _cell(view, 4, february) == "-"
+    # The year column mixes both months: a quarter in each of the four ranges.
+    assert _cell(view, 4, YEAR_COLUMN) == "25.00"
+    assert _cell(view, 0, YEAR_COLUMN) == "0.00"
+
+    assert view.table_model.value_at(4, january) == 50.0
+    assert view.table_model.value_at(4, february) is None  # February has no sample
+    assert view.table_model.value_at(4, LOWER_COLUMN) == 1.0
+    assert view.table_model.value_at(4, UPPER_COLUMN) == 1.25
+    assert "4 sample(s)" in view.summary_label.text()
+    assert "ranges of 0.25 m" in view.summary_label.text()
+    window.close()
+
+
+def test_exceedance_cells_are_centred_and_the_year_is_bold(qapp, tmp_path):
+    """Every number sits in the middle of its cell; the year column is bold."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    model = view.table_model
+    centred = int(Qt.AlignmentFlag.AlignCenter)
+
+    for column in (LOWER_COLUMN, UPPER_COLUMN, FIRST_MONTH_COLUMN, YEAR_COLUMN):
+        index = model.index(4, column)
+        assert model.data(index, Qt.ItemDataRole.TextAlignmentRole) == centred
+    assert model.data(
+        model.index(4, YEAR_COLUMN), Qt.ItemDataRole.FontRole
+    ).bold() is True
+    # The months keep the normal weight: only the year column stands out.
+    month_font = model.data(
+        model.index(4, FIRST_MONTH_COLUMN), Qt.ItemDataRole.FontRole
+    )
+    assert month_font is None
+    window.close()
+
+
+
+def test_exceedance_year_column_is_set_apart(qapp, tmp_path):
+    """A strong rule closes the months, and the caption spans the two bounds."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+
+    assert isinstance(view.header, BoundHeader)
+    assert view.header.model() is view.table_model
+    assert isinstance(
+        view.table.itemDelegateForColumn(YEAR_COLUMN), YearDividerDelegate
+    )
+    # The other columns keep the plain delegate, so the rule stops at the months.
+    assert not isinstance(
+        view.table.itemDelegateForColumn(FIRST_MONTH_COLUMN), YearDividerDelegate
+    )
+    # The two bound columns are wide enough for the caption drawn over both.
+    bounds = view.header.sectionSize(LOWER_COLUMN) + view.header.sectionSize(
+        UPPER_COLUMN
+    )
+    caption = QFontMetrics(view.header.font()).horizontalAdvance(_caption(view))
+    assert bounds >= caption
+    # The months share the rest of the width instead of the bounds collapsing.
+    assert view.header.sectionResizeMode(FIRST_MONTH_COLUMN) == (
+        QHeaderView.ResizeMode.Stretch
+    )
+    window.close()
+
+
+
+def test_exceedance_follows_row_deletion(qapp, tmp_path):
+    """The tab analyses the edited series, so a deleted sample disappears."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    assert view.analysis.sample_count == 4
+
+    window.import_view.preview.selectRow(3)  # the 4.0 m July sample
+    window.import_view._delete_selected_rows()
+
+    assert view.analysis.sample_count == 3
+    assert view.analysis.maximum == 3.0
+    assert view.table_model.rowCount() == 13  # 0-0.25 ... 3-3.25
+    # July keeps its 2.0 m sample only: all of July now sits in 2-2.25.
+    assert _cell(view, 8, FIRST_MONTH_COLUMN + 6) == "100.00"
+    # The 3.0 m January sample closes the table: a third of the year.
+    assert _cell(view, 12, YEAR_COLUMN) == "33.33"
+    window.close()
+
+
+
+def test_exceedance_tab_clears_when_the_series_goes_away(qapp, tmp_path):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    assert view.field_combo.count() == 3
+
+    view.set_series(None)
+    assert view.series is None
+    assert view.analysis is None
+    assert view.field_combo.count() == 0
+    assert view.table_model.rowCount() == 0
+    assert "Load a metocean file" in view.summary_label.text()
+    assert view.field_combo.isEnabled() is False
+    assert view.step_spin.isEnabled() is False
+    window.close()
+
+
+def test_exceedance_model_handles_a_dirty_sentinel_value(qapp):
+    """A 10 000 m/s "missing" code means 20 000 ranges: the model stays lazy."""
+    series = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=3, freq="h"),
+        hs=np.array([1.0, 2.0, 3.0]),
+        tp=None,
+        wind_speed=None,
+        current_speed=np.array([0.1, 0.2, 10000.0]),
+    )
+    table = monthly_exceedance(series, "current_speed")
+    assert table.step == 0.5  # the current default
+    model = ExceedanceTableModel(table)
+    assert model.rowCount() == 20001  # 0 .. 10 000.5 by 0.5, computed on demand
+    assert model.columnCount() == 15
+    assert model.data(model.index(0, LOWER_COLUMN)) == "0"
+    assert model.data(model.index(0, UPPER_COLUMN)) == "0.5"
+    assert model.data(model.index(0, FIRST_MONTH_COLUMN)) == "66.67"  # 2 of 3
+    assert model.data(model.index(20000, FIRST_MONTH_COLUMN)) == "33.33"  # sentinel
+    assert model.headerData(
+        0, Qt.Orientation.Horizontal, RANGE_HEADER_ROLE
+    ) == "Current (m/s)"
+
+    model.set_table(None)
+    assert model.rowCount() == 0
+    assert model.columnCount() == 0
+    assert model.value_at(0, 0) is None
+
+
+def test_exceedance_export_and_graph_buttons_need_a_table(qapp, tmp_path):
+    """Both buttons act on the table, so they stay grey until there is one."""
+    window = MainWindow()
+    view = window.exceedance_view
+    assert view.export_button.text() == "Export table as..."
+    assert view.chart_button.text() == "Show graph"
+    assert view.export_button.isEnabled() is False
+    assert view.chart_button.isEnabled() is False
+    # Called anyway (a keyboard shortcut, say), they do nothing: no file dialog, no
+    # empty graph window.
+    assert view._export_table() is None
+    assert view._show_chart() is None
+
+    _load_two_months(window, tmp_path)
+    assert view.export_button.isEnabled() is True
+    assert view.chart_button.isEnabled() is True
+
+    view.set_series(None)  # nothing left to act on
+    assert view.export_button.isEnabled() is False
+    assert view.chart_button.isEnabled() is False
+    window.close()
+
+
+def test_exceedance_export_writes_the_table_as_csv(qapp, tmp_path, monkeypatch):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    messages = []
+    view.statusMessage.connect(messages.append)
+
+    target = tmp_path / "hs_exceedance.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), "CSV files (*.csv)"),
+    )
+    assert view._export_table() == target
+    assert target.is_file()
+
+    frame = pd.read_csv(target)
+    assert len(frame) == view.table_model.rowCount()  # one row per range
+    assert list(frame.columns) == [
+        "Hs (m) lower",
+        "Hs (m) upper",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+        "Year",
+    ]
+    # The numbers written are the ones on screen: 1.0 m and 3.0 m in January,
+    # 2.0 m and 4.0 m in July, on the 0.25 m grid.
+    assert frame["Hs (m) lower"].tolist()[:3] == [0.0, 0.25, 0.5]
+    assert frame["January"].tolist()[:6] == [0.0, 0.0, 0.0, 0.0, 50.0, 0.0]
+    assert frame["July"].tolist()[8:10] == [50.0, 0.0]  # 2-2.25 then 2.25-2.5
+    assert frame["March"].isna().all()  # a month without samples stays empty
+    assert frame["Year"].tolist()[:6] == [0.0, 0.0, 0.0, 0.0, 25.0, 0.0]
+
+    # The window's status bar says what was written, and the next dialog opens in
+    # the folder just used.
+    assert messages == [
+        f"Exported {frame.shape[0]} range(s) to {target.name}."
+    ]
+    assert view._export_dir == target.parent
+    window.close()
+
+
+def test_exceedance_export_is_cancellable(qapp, tmp_path, monkeypatch):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    before = sorted(path.name for path in tmp_path.iterdir())
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *args, **kwargs: ("", "")
+    )
+    assert view._export_table() is None
+    assert sorted(path.name for path in tmp_path.iterdir()) == before
+    window.close()
+
+
+def test_exceedance_graph_has_one_curve_per_month_and_a_stronger_year_curve(
+    qapp, tmp_path
+):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    try:
+        assert dialog is not None
+        # Qt's own legend cannot hold controls: the check boxes under the graph
+        # replace it and name every curve, the year included.
+        assert dialog.chart.legend().isVisible() is False
+        assert list(dialog.checkboxes) == ["January", "July", "Year"]
+        assert all(box.isChecked() for box in dialog.checkboxes.values())
+        assert all(series.isVisible() for series in dialog.chart.series())
+        # Each box shows a swatch of its curve's colour; the year box is the bold one.
+        assert dialog.checkboxes["January"].text() == "January"
+        assert _swatch_color(dialog.checkboxes["January"]) == MONTH_COLORS[0]
+        assert _swatch_color(dialog.checkboxes["July"]) == MONTH_COLORS[6]
+        assert _swatch_color(dialog.year_check) == YEAR_COLOR
+        assert dialog.year_check.font().bold() is True
+        assert dialog.checkboxes["July"].font().bold() is False
+        # January and July hold samples; the other months have no curve at all.
+        assert [series.name() for series in dialog.month_series] == ["January", "July"]
+        assert [series.name() for series in dialog.chart.series()] == [
+            "January",
+            "July",
+            "Year",
+        ]
+        # One colour per month, and the year stands out: near-black and thicker.
+        colors = [series.pen().color().name() for series in dialog.month_series]
+        assert len(set(colors)) == 2
+        assert dialog.year_series.pen().color().name() == YEAR_COLOR
+        assert [series.pen().widthF() for series in dialog.month_series] == [
+            MONTH_LINE_WIDTH,
+            MONTH_LINE_WIDTH,
+        ]
+        assert dialog.year_series.pen().widthF() == YEAR_LINE_WIDTH
+        assert YEAR_LINE_WIDTH > MONTH_LINE_WIDTH
+
+        # x axis: the value of the range bounds; y axis: the share exceeded.
+        assert dialog.axis_x.titleText() == "Hs (m)"
+        assert dialog.axis_x.min() == 0.0
+        # The axis ends on the top bound of the table, and the ticks are placed by the
+        # range step itself, anchored on 0 - no rounded-out span means no grid line
+        # that no row reaches.
+        right = float(view.analysis.edges[-1])
+        assert dialog.axis_x.max() == pytest.approx(right)
+        assert dialog.axis_x.tickType() == QValueAxis.TickType.TicksDynamic
+        assert dialog.axis_x.tickAnchor() == 0.0
+        factor = dialog.axis_x.tickInterval() / view.analysis.step
+        assert factor == pytest.approx(round(factor))
+        assert round(factor) in X_TICK_FACTORS
+        # The labels really fit: this many of them, each with its gap, inside the room.
+        labels = int(right // dialog.axis_x.tickInterval()) + 1
+        room = dialog._x_axis_room()
+        width = dialog._x_label_width(view.analysis.step, right) + X_LABEL_GAP
+        assert labels * width <= room + 1
+        assert dialog.axis_y.titleText() == "Exceedance (%)"
+        assert (dialog.axis_y.min(), dialog.axis_y.max()) == (0.0, 100.0)
+        # A grid line every 10 % instead of every 20 %.
+        assert dialog.axis_y.tickCount() == Y_AXIS_TICK_COUNT == 11
+
+        # One point per range, plus the top edge, where nothing is exceeded.
+        points = [(point.x(), point.y()) for point in dialog.year_series.points()]
+        assert len(points) == view.analysis.band_count + 1
+        np.testing.assert_allclose(
+            [percent for _value, percent in points[:-1]],
+            view.analysis.year_exceedance(),
+        )
+        assert points[0][1] == pytest.approx(100.0)  # every sample is above 0 m
+        assert points[-1] == (pytest.approx(view.analysis.edges[-1]), 0.0)
+
+        # The month curves are the table rows read from the top down.
+        np.testing.assert_allclose(
+            [point.y() for point in dialog.month_series[0].points()[:-1]],
+            view.analysis.month_exceedance()[0],
+        )
+
+        # Pressing the button again re-uses the one window.
+        assert view._show_chart() is dialog
+    finally:
+        dialog.close()
+        window.close()
+
+
+def test_the_graph_follows_the_table_and_closes_with_the_data(qapp, tmp_path):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    assert dialog.year_series.count() == view.analysis.band_count + 1
+
+    # A coarser step re-draws the open window instead of leaving it on the old grid.
+    view.step_spin.setValue(1.0)
+    assert view.analysis.band_count == 5
+    assert dialog.table is view.analysis
+    assert dialog.year_series.count() == 6  # five ranges + the closing point
+    assert dialog.axis_x.max() == pytest.approx(5.0)
+
+    # The variable brings its own label and unit, on the graph too.
+    view.field_combo.setCurrentIndex(view.field_combo.findData("wind_speed"))
+    assert dialog.axis_x.titleText() == "Windspeed (m/s)"
+    assert dialog.chart.title().startswith("Windspeed")
+
+    # Without data the graph is closed rather than left showing stale curves.
+    assert dialog.isVisible() is True
+    view.set_series(None)
+    assert dialog.isVisible() is False
+    window.close()
+
+
+def test_the_x_tick_labels_thin_out_in_whole_ranges():
+    """Labels fall back to every 2nd, 5th, 10th ... bound, never to a fraction."""
+    # 0 ... 5.25 by 0.25 is 22 labels; 40 px each plus the gap needs 1408 px.
+    assert choose_x_tick_factor(0.25, 5.25, 1408.0, 40.0) == 1
+    # In a normal window only every 2nd bound fits (11 labels)...
+    assert choose_x_tick_factor(0.25, 5.25, 820.0, 40.0) == 2
+    # ...and in a third of one, every 10th (3 labels).
+    assert choose_x_tick_factor(0.25, 5.25, 300.0, 40.0) == 10
+    # A 10 000 m/s sentinel at a 0.5 m/s step is tens of thousands of bounds: the
+    # labels go up the ladder by decades instead of dropping below the step.
+    assert choose_x_tick_factor(0.5, 10000.5, 820.0, 40.0) == 2000
+    # A step that makes no sense is left alone (the axis range stands in for it).
+    assert choose_x_tick_factor(0.0, 5.0, 820.0, 40.0) == 1
+
+
+def test_the_x_grid_follows_the_range_step(qapp, tmp_path):
+    """The ticks sit on the bounds of the table, and the step stays visible."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    try:
+        step = view.analysis.step
+        interval = dialog.axis_x.tickInterval()
+        assert interval >= step - 1e-9
+        assert interval / step == pytest.approx(round(interval / step))
+        # Without room for a label on every bound, the bounds in between keep a minor
+        # grid line: the grid is still the step the user chose.
+        if interval == pytest.approx(step):
+            assert dialog.axis_x.minorTickCount() == 0
+        else:
+            assert dialog.axis_x.minorTickCount() == round(interval / step) - 1
+
+        # Another step re-grids the open window at once.
+        view.step_spin.setValue(1.0)
+        factor = dialog.axis_x.tickInterval() / view.analysis.step
+        assert factor == pytest.approx(round(factor))
+        assert dialog.axis_x.tickInterval() == pytest.approx(
+            view.analysis.step * round(factor)
+        )
+
+        # A wider window never needs fewer labels than a narrower one.
+        before = dialog.axis_x.tickInterval()
+        dialog.resize(1600, 700)
+        qapp.processEvents()
+        assert dialog.axis_x.tickInterval() <= before + 1e-9
+    finally:
+        dialog.close()
+        window.close()
+
+
+def test_the_graph_keeps_a_huge_table_readable(qapp):
+    """20 001 bounds: the labels thin out and the minor grid lines are switched off."""
+    series = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=3, freq="h"),
+        hs=np.array([1.0, 2.0, 3.0]),
+        tp=None,
+        wind_speed=None,
+        current_speed=np.array([0.1, 0.2, 10000.0]),
+    )
+    window = MainWindow()
+    view = window.exceedance_view
+    view.set_series(series)
+    view.field_combo.setCurrentIndex(view.field_combo.findData("current_speed"))
+    assert view.analysis.band_count == 20001
+    dialog = view._show_chart()
+    try:
+        interval = dialog.axis_x.tickInterval()
+        assert interval >= view.analysis.step
+        assert interval / view.analysis.step == pytest.approx(
+            round(interval / view.analysis.step)
+        )
+        # One grid line per bound would be solid grey here.
+        assert dialog.axis_x.minorTickCount() == 0
+        # ...and the labels stay countable.
+        labels = int(dialog.axis_x.max() // interval) + 1
+        assert labels <= 20
+    finally:
+        dialog.close()
+        window.close()
+
+
+def test_the_graph_offers_a_linear_and_a_logarithmic_y_axis(qapp, tmp_path):
+    """The scale choice sits under the graph and starts on the linear axis."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    try:
+        assert dialog.linear_button.text() == "Linear"
+        assert dialog.log_button.text() == "Logarithmic"
+        # Linear by default: 0-100 % with a grid line every 10 %.
+        assert dialog.linear_button.isChecked() is True
+        assert dialog.log_button.isChecked() is False
+        assert dialog.axis_y.isVisible() is True
+        assert dialog.axis_y_log.isVisible() is False
+        assert (dialog.axis_y.min(), dialog.axis_y.max()) == (0.0, 100.0)
+        assert dialog.axis_y.tickCount() == Y_AXIS_TICK_COUNT
+        # The log axis is prepared but not used, and the curves close on 0 %.
+        assert dialog.axis_y_log.base() == 10.0
+        assert dialog.axis_y_log.titleText() == "Exceedance (%)"
+        assert dialog.year_series.attachedAxes() == [dialog.axis_x, dialog.axis_y]
+        assert dialog.year_series.count() == view.analysis.band_count + 1
+    finally:
+        dialog.close()
+        window.close()
+
+
+def test_the_log_scale_spans_the_decade_below_the_rarest_share(qapp, tmp_path):
+    """A log axis cannot plot 0 %, so it starts under the smallest share reached."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    try:
+        dialog.log_button.setChecked(True)  # the user's choice under the graph
+        assert dialog._log_scale is True
+        assert dialog.axis_y.isVisible() is False
+        assert dialog.axis_y_log.isVisible() is True
+        # The rarest range of the two-month file is still 25 % exceeded.
+        assert dialog.axis_y_log.min() == pytest.approx(10.0)
+        assert dialog.axis_y_log.max() == pytest.approx(100.0)
+        assert dialog.axis_y_log.minorTickCount() == Y_LOG_MINOR_TICK_COUNT
+
+        # Every curve hangs off the log axis now...
+        for series in dialog.chart.series():
+            assert dialog.axis_y_log in series.attachedAxes()
+            assert dialog.axis_y not in series.attachedAxes()
+        # ...and its closing 0 % point is gone instead of being plotted at 0.
+        assert dialog.year_series.count() == view.analysis.band_count
+        assert all(point.y() >= 10.0 for point in dialog.year_series.points())
+
+        # Back to the linear scale: the curves close on the top range again.
+        dialog.linear_button.setChecked(True)
+        assert dialog.axis_y.isVisible() is True
+        assert dialog.axis_y_log.isVisible() is False
+        assert dialog.year_series.count() == view.analysis.band_count + 1
+        assert dialog.year_series.points()[-1].y() == 0.0
+        assert dialog.year_series.attachedAxes() == [dialog.axis_x, dialog.axis_y]
+    finally:
+        dialog.close()
+        window.close()
+
+
+def test_the_y_scale_choice_survives_a_redraw(qapp, tmp_path):
+    """Unlike the curve boxes, the scale is a setting: it stays on a redraw."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    try:
+        dialog.checkboxes["January"].setChecked(False)
+        dialog.log_button.setChecked(True)
+
+        # Another step re-draws the window: the scale and the hidden curve stay.
+        view.step_spin.setValue(1.0)
+        assert dialog.table is view.analysis
+        assert dialog.log_button.isChecked() is True
+        assert dialog.axis_y_log.isVisible() is True
+        assert dialog.checkboxes["January"].isChecked() is False
+        assert dialog.month_series[0].isVisible() is False
+        # A new table is measured again, and nothing sits on 0 % any more.
+        assert dialog.axis_y_log.min() == pytest.approx(10.0)
+        assert all(
+            point.y() > 0
+            for series in dialog.chart.series()
+            for point in series.points()
+        )
+
+        # Re-opening the graph (the window is re-used) keeps the chosen scale.
+        dialog.close()
+        assert view._show_chart() is dialog
+        assert dialog.log_button.isChecked() is True
+        assert dialog.axis_y_log.isVisible() is True
+    finally:
+        window.close()
+
+
+def test_the_log_floor_is_the_decade_below_the_rarest_share():
+    """The logarithmic y axis starts at a whole decade and never on 0 %."""
+    assert choose_log_floor([100.0, 50.0, 25.0, 0.0]) == pytest.approx(10.0)
+    assert choose_log_floor([100.0, 0.4, 0.0]) == pytest.approx(0.1)
+    assert choose_log_floor([100.0, 3.2]) == pytest.approx(1.0)
+    # A lone extreme sample is not cut off: 1 sample in 100 000 is 0.001 %, which
+    # puts the floor on 0.0001 % - the rare ranges are the point of a log scale.
+    assert choose_log_floor([100.0, 0.00098]) == pytest.approx(0.0001)
+    # A table that drops straight to 0 %, or one of NaNs only (no samples), still
+    # spans one decade, and the floor never rises into the top decade.
+    assert choose_log_floor([100.0, 0.0]) == pytest.approx(10.0)
+    assert choose_log_floor([float("nan")] * 3) == pytest.approx(10.0)
+    assert choose_log_floor([]) == pytest.approx(10.0)
+    assert choose_log_floor([100.0, 100.0]) == pytest.approx(10.0)
+
+
+def test_exceedance_export_proposes_the_folder_of_the_imported_file(
+    qapp, tmp_path, monkeypatch
+):
+    """The dialog opens on the folder of the analysed CSV, not the last export."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    source = tmp_path / "seasons.csv"
+    assert view.series.source_path == source
+    assert view._default_export_path() == tmp_path / "hs_exceedance.csv"
+
+    asked = []
+
+    def _fake_dialog(*args, **kwargs):
+        asked.append(Path(args[2]))
+        return "", ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", _fake_dialog)
+    assert view._export_table() is None  # cancelled, yet the proposal is recorded
+    assert asked == [tmp_path / "hs_exceedance.csv"]
+
+    # Exporting elsewhere moves the fallback, but the imported file's folder wins.
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    target = exports / "hs_exceedance.csv"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(target), "")
+    )
+    assert view._export_table() == target
+    assert view._export_dir == exports
+    assert view._default_export_path() == tmp_path / "hs_exceedance.csv"
+
+    # A series with no file at all (built in memory) falls back to that folder.
+    view.set_series(
+        MetoceanSeries(
+            timestamps=pd.date_range("2020-01-01", periods=2, freq="h"),
+            hs=np.array([1.0, 2.0]),
+            tp=np.array([6.0, 7.0]),
+            wind_speed=np.array([5.0, 6.0]),
+        )
+    )
+    assert view._default_export_path() == exports / "hs_exceedance.csv"
+    window.close()
+
+
+def test_the_legend_boxes_switch_the_curves_on_and_off(qapp, tmp_path):
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    try:
+        january = dialog.month_series[0]
+        assert dialog.checkboxes["January"].isChecked() is True
+        dialog.checkboxes["January"].setChecked(False)
+        assert january.isVisible() is False
+        # Only the curve of that box goes: the others, the year included, stay.
+        assert dialog.checkboxes["July"].isChecked() is True
+        assert dialog.month_series[1].isVisible() is True
+        assert dialog.year_series.isVisible() is True
+
+        # A redrawn graph (another step) keeps the choice...
+        view.step_spin.setValue(1.0)
+        assert dialog.checkboxes["January"].isChecked() is False
+        assert dialog.month_series[0].isVisible() is False
+        assert dialog.checkboxes["July"].isChecked() is True
+
+        # ...and the year curve can be switched off as well.
+        dialog.year_check.setChecked(False)
+        assert dialog.year_series.isVisible() is False
+        dialog.checkboxes["January"].setChecked(True)
+        assert dialog.month_series[0].isVisible() is True
+        assert dialog.year_series.isVisible() is False
+
+        # Opening the graph again starts with every curve shown.
+        dialog.close()
+        assert view._show_chart() is dialog
+        assert all(box.isChecked() for box in dialog.checkboxes.values())
+        assert all(series.isVisible() for series in dialog.chart.series())
+    finally:
+        window.close()
+
+
+def _write_preamble_export(tmp_path):
+    """A hindcast export shaped like the real ``series-temporelles`` files."""
+    path = tmp_path / "point.csv"
+    path.write_text(
+        "Loc. P9, Lon.=55.4189degE, Lat.=-20.8742degN\n"
+        "Time,Hs,Tp,U10,U10 dir.\n"
+        "yyyy/mm/dd HH:mm,[m],[s],[m/s],[from N]\n"
+        "2020/01/01 00:00,1.00,6.00,5.00,120.0,\n"
+        "2020/01/01 03:00,1.20,6.50,6.00,130.0,\n"
+        "2020/01/01 06:00,1.40,7.00,7.00,140.0,\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _choose_preamble_layout(dialog) -> QDialog.DialogCode:
+    """Stand-in for the layout dialog's ``exec``: names on line 2, data on line 4."""
+    dialog.header_combo.setCurrentIndex(1)
+    dialog.data_combo.setCurrentIndex(dialog.data_combo.findData(3))
+    return QDialog.DialogCode.Accepted
+
+
+def _hstp_cell(view, row, column):
+    """Displayed text of an Hs-Tp cell, as the table shows it."""
+    model = view.table_model
+    return model.data(model.index(row, column))
+
+
+def test_hstp_tab_starts_empty(qapp):
+    window = MainWindow()
+    view = window.hstp_view
+    assert view.series is None
+    assert view.analysis is None
+    assert view.table_model.rowCount() == 0
+    assert view.table_model.columnCount() == 0
+    assert "Load a metocean file holding both Hs and Tp" in view.summary_label.text()
+    # Nothing to step and nothing to export before a file is loaded.
+    assert view.hs_step_spin.isEnabled() is False
+    assert view.tp_step_spin.isEnabled() is False
+    assert view.export_button.isEnabled() is False
+    window.close()
+
+
+def test_hstp_steps_start_at_the_defaults(qapp, tmp_path):
+    window = MainWindow()
+    _load_two_months(window, tmp_path)
+    view = window.hstp_view
+
+    assert view.hs_step_spin.isEnabled() is True
+    assert view.tp_step_spin.isEnabled() is True
+    # The Hs default is the one of the exceedance tab; Tp has its own.
+    assert view.hs_step_spin.value() == pytest.approx(0.25)
+    assert window.exceedance_view.step_spin.value() == pytest.approx(0.25)
+    assert view.tp_step_spin.value() == pytest.approx(1.0)
+    assert view.hs_step_label.text() == "Hs range step (m):"
+    assert view.tp_step_label.text() == "Tp range step (s):"
+    window.close()
+
+
+def test_hstp_table_has_a_column_per_tp_range_plus_the_total(qapp, tmp_path):
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    model = view.table_model
+    analysis = view.analysis
+
+    assert analysis.sample_count == 4  # January and July
+    assert analysis.hs_maximum == 4.0
+    assert analysis.tp_maximum == 7.0
+    # 2 bound columns + 8 Tp bands (0-1 ... 7-8) + the total.
+    assert model.columnCount() == 2 + 8 + 1
+    assert model.rowCount() == analysis.hs_count == 17  # 0-0.25 ... 4-4.25
+    total = model.total_column
+    assert total == model.columnCount() - 1
+
+    # A Hs band is two bound columns under one caption centred over both.
+    assert model.headerData(LOWER_COLUMN, Qt.Orientation.Horizontal) == ""
+    assert model.headerData(UPPER_COLUMN, Qt.Orientation.Horizontal) == ""
+    assert (
+        model.headerData(LOWER_COLUMN, Qt.Orientation.Horizontal, RANGE_HEADER_ROLE)
+        == "Hs (m)"
+    )
+    # A Tp band is two header rows (its bounds) under a caption over the block.
+    assert (
+        model.headerData(FIRST_TP_COLUMN, Qt.Orientation.Horizontal, TP_CAPTION_ROLE)
+        == "Tp (s)"
+    )
+    assert model.headerData(
+        FIRST_TP_COLUMN + 6, Qt.Orientation.Horizontal, TP_BOUNDS_ROLE
+    ) == ("6", "7")
+    assert model.headerData(total, Qt.Orientation.Horizontal) == "Total"
+
+    # The four samples are (1.0 m, 6 s) and (3.0 m, 7 s) in January, (2.0 m, 6 s)
+    # and (4.0 m, 7 s) in July: a quarter of the record in each of their cells.
+    assert _hstp_cell(view, 4, FIRST_TP_COLUMN + 6) == "25.00"
+    assert _hstp_cell(view, 8, FIRST_TP_COLUMN + 6) == "25.00"
+    assert _hstp_cell(view, 12, FIRST_TP_COLUMN + 7) == "25.00"
+    assert _hstp_cell(view, 16, FIRST_TP_COLUMN + 7) == "25.00"
+    # A combination the record never had is 0 %, not a missing value.
+    assert _hstp_cell(view, 0, FIRST_TP_COLUMN) == "0.00"
+    assert (_hstp_cell(view, 4, LOWER_COLUMN), _hstp_cell(view, 4, UPPER_COLUMN)) == (
+        "1",
+        "1.25",
+    )
+    # The total column holds the whole Hs band, whatever the period: a quarter
+    # for each band with a sample, and the four of them add up to 100 %.
+    assert _hstp_cell(view, 4, total) == "25.00"
+    assert _hstp_cell(view, 0, total) == "0.00"
+    assert sum(
+        model.value_at(row, total) for row in range(model.rowCount())
+    ) == pytest.approx(100.0)
+    assert "4 sample(s) with both values" in view.summary_label.text()
+    window.close()
+
+
+def test_hstp_cells_are_centred_and_the_total_is_bold(qapp, tmp_path):
+    """Every number sits in the middle of its cell; the total column stands out."""
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    model = view.table_model
+    total = model.total_column
+    centred = int(Qt.AlignmentFlag.AlignCenter)
+
+    for column in (LOWER_COLUMN, UPPER_COLUMN, FIRST_TP_COLUMN, total):
+        assert model.data(
+            model.index(4, column), Qt.ItemDataRole.TextAlignmentRole
+        ) == centred
+    assert model.data(model.index(4, total), Qt.ItemDataRole.FontRole).bold() is True
+    # The grid keeps the normal weight: only the total column stands out.
+    grid_font = model.data(model.index(4, FIRST_TP_COLUMN), Qt.ItemDataRole.FontRole)
+    assert grid_font is None
+    window.close()
+
+
+def test_hstp_total_column_and_header_are_set_apart(qapp, tmp_path):
+    """A strong rule closes the grid, and the header is three rows tall."""
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+
+    assert isinstance(view.header, HsTpHeader)
+    assert view.header.model() is view.table_model
+    # The rule is drawn by the delegate of the whole view, which asks the model
+    # which column is the total - it moves with the number of Tp bands.
+    assert isinstance(view.table.itemDelegate(), TotalRuleDelegate)
+    assert view.table_model.total_column == view.table_model.columnCount() - 1
+    # Two rows for the Tp bounds plus the caption row.
+    assert view.header.sizeHint().height() == (
+        view.header._row_height() * HsTpHeader.ROWS
+    )
+    # The two bound columns are wide enough for the caption drawn over both.
+    bounds = view.header.sectionSize(LOWER_COLUMN) + view.header.sectionSize(
+        UPPER_COLUMN
+    )
+    caption = QFontMetrics(view.header.font()).horizontalAdvance("Hs (m)")
+    assert bounds >= caption
+    # The Tp columns share the rest of the width instead of the bounds collapsing.
+    assert view.header.sectionResizeMode(FIRST_TP_COLUMN) == (
+        QHeaderView.ResizeMode.Stretch
+    )
+    window.close()
+
+
+def test_hstp_header_and_cells_paint(qapp, tmp_path):
+    """The three-row header and the rule delegate really paint, without gaps."""
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    window.tabs.setCurrentWidget(view)
+    window.resize(900, 620)
+    window.show()
+    qapp.processEvents()
+
+    header = view.header.grab()  # paints every section, captions included
+    assert header.isNull() is False
+    assert header.height() == view.header.height() > 0
+    # The table as a whole, cell delegate included.
+    assert view.grab().isNull() is False
+    window.close()
+
+
+def test_hstp_steps_rebuild_the_table(qapp, tmp_path):
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+
+    view.hs_step_spin.setValue(1.0)
+    view.tp_step_spin.setValue(2.0)
+    model = view.table_model
+    assert model.rowCount() == 5  # 0-1 ... 4-5
+    assert model.columnCount() == 2 + 4 + 1  # Tp 0-2 ... 6-8, then the total
+    # The 1.0 m / 6.0 s sample is in the 1-2 m row and the 6-8 s column.
+    assert _hstp_cell(view, 1, FIRST_TP_COLUMN + 3) == "25.00"
+    assert _hstp_cell(view, 4, model.total_column) == "25.00"
+
+    # A deleted sample leaves the table, and the typed steps are kept.
+    window.import_view.preview.selectRow(3)  # the 4.0 m / 7 s July sample
+    window.import_view._delete_selected_rows()
+    assert view.hs_step_spin.value() == pytest.approx(1.0)
+    assert view.tp_step_spin.value() == pytest.approx(2.0)
+    assert view.analysis.sample_count == 3
+    # The grid shrank with the data - Hs now stops at 4 m - and the 3.0 m / 7 s
+    # sample is the only one of the three left in its band.
+    assert model.rowCount() == 4  # 0-1 ... 3-4
+    assert _hstp_cell(view, 3, model.total_column) == "33.33"
+    assert model.total_column == model.columnCount() - 1
+    window.close()
+
+
+def test_hstp_export_writes_the_table_as_csv(qapp, tmp_path, monkeypatch):
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    messages = []
+    view.statusMessage.connect(messages.append)
+
+    target = tmp_path / "hs_tp_table.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), "CSV files (*.csv)"),
+    )
+    assert view._export_table() == target
+    assert target.is_file()
+
+    frame = pd.read_csv(target)
+    assert len(frame) == view.table_model.rowCount()  # one row per Hs range
+    assert list(frame.columns) == [
+        "Hs (m) lower",
+        "Hs (m) upper",
+        "Tp (s) 0-1",
+        "Tp (s) 1-2",
+        "Tp (s) 2-3",
+        "Tp (s) 3-4",
+        "Tp (s) 4-5",
+        "Tp (s) 5-6",
+        "Tp (s) 6-7",
+        "Tp (s) 7-8",
+        "Total",
+    ]
+    # The numbers written are the ones on screen.
+    assert frame["Hs (m) lower"].tolist()[:3] == [0.0, 0.25, 0.5]
+    assert frame["Tp (s) 6-7"].tolist()[4] == 25.0  # the 1-1.25 m band
+    assert frame["Total"].tolist()[:6] == [0.0, 0.0, 0.0, 0.0, 25.0, 0.0]
+
+    assert messages == [
+        f"Exported 17 Hs range(s) x 8 Tp range(s) to {target.name}."
+    ]
+    assert view._export_dir == target.parent
+    window.close()
+
+
+def test_hstp_export_needs_a_table_and_is_cancellable(qapp, tmp_path, monkeypatch):
+    window = MainWindow()
+    view = window.hstp_view
+    assert view.export_button.text() == "Export table as..."
+    assert view.export_button.isEnabled() is False
+    # Called anyway (a keyboard shortcut, say), it does nothing: no file dialog.
+    assert view._export_table() is None
+
+    _load_two_months(window, tmp_path)
+    assert view.export_button.isEnabled() is True
+    proposed: dict[str, str] = {}
+
+    def fake_dialog(parent, title, path, filters):
+        proposed["path"] = path
+        return "", ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(fake_dialog))
+    assert view._export_table() is None  # cancelled
+    # The dialog opens beside the imported file, named after the table it writes.
+    assert Path(proposed["path"]) == tmp_path / "hs_tp_table.csv"
+    assert [path.name for path in tmp_path.iterdir()] == ["seasons.csv"]
+    window.close()
+
+
+def test_hstp_tab_needs_both_quantities(qapp, tmp_path):
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    assert view.table_model.rowCount() == 17
+
+    # A file without Tp leaves nothing to tabulate, and the controls say so.
+    csv = tmp_path / "no_tp.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=2, freq="h"),
+            "Hs": [1.0, 2.0],
+        }
+    ).to_csv(csv, index=False)
+    window.import_view.path_edit.setText(str(csv))
+    window.import_view._load()
+
+    assert view.analysis is None
+    assert view.table_model.rowCount() == 0
+    assert view.hs_step_spin.isEnabled() is False
+    assert view.tp_step_spin.isEnabled() is False
+    assert view.export_button.isEnabled() is False
+    assert "holding both Hs and Tp" in view.summary_label.text()
+
+    # The tab also clears when the series goes away entirely.
+    view.set_series(None)
+    assert view.series is None
+    assert view.table_model.columnCount() == 0
+    window.close()
+
+
+def test_layout_dialog_places_the_header_and_the_data(qapp, tmp_path):
+    path = _write_preamble_export(tmp_path)
+    dialog = CsvLayoutDialog(path, read_head_lines(path))
+
+    # Default: the first line holds the names, the second starts the data.
+    assert dialog.header_combo.count() == 7  # 6 lines + "No header row"
+    assert (dialog.header_row(), dialog.data_row()) == (0, 1)
+    assert dialog.data_combo.count() == 5  # every line below the header
+
+    dialog.header_combo.setCurrentIndex(1)  # "Time,Hs,Tp,U10,U10 dir."
+    assert dialog.data_row() == 2  # the units line right below the names
+    assert dialog.preview_column_names() == ["Time", "Hs", "Tp", "U10", "U10 dir."]
+    assert "5 column(s)" in dialog.columns_label.text()
+
+    dialog.data_combo.setCurrentIndex(dialog.data_combo.findData(3))
+    assert dialog.layout_choice() == CsvLayout(header_row=1, first_data_row=3)
+    assert dialog.ok_button.isEnabled()
+    # Both answers are marked in the text, the header above the data.
+    assert len(dialog.text.extraSelections()) == 2
+    dialog.close()
+    dialog.deleteLater()
+    qapp.processEvents()
+
+
+def test_layout_dialog_can_drop_the_header_row(qapp, tmp_path):
+    path = _write_preamble_export(tmp_path)
+    dialog = CsvLayoutDialog(path, read_head_lines(path))
+    position = dialog.header_combo.findData(None)
+    assert dialog.header_combo.itemText(position) == CsvLayoutDialog.NO_HEADER_LABEL
+
+    dialog.header_combo.setCurrentIndex(position)
+    assert dialog.data_combo.count() == 6  # every line may start the data
+    assert dialog.layout_choice().header_row is None
+    dialog.data_combo.setCurrentIndex(dialog.data_combo.findData(1))
+    assert dialog.layout_choice() == CsvLayout(header_row=None, first_data_row=1)
+    assert dialog.preview_column_names() == [f"Column {index}" for index in range(1, 6)]
+    assert len(dialog.text.extraSelections()) == 1  # only the data line is marked
+    dialog.close()
+    dialog.deleteLater()
+    qapp.processEvents()
+
+
+def test_layout_dialog_restores_a_previous_choice(qapp, tmp_path):
+    path = _write_preamble_export(tmp_path)
+    previous = CsvLayout(header_row=1, first_data_row=3)
+    dialog = CsvLayoutDialog(path, read_head_lines(path), previous)
+    assert (dialog.header_row(), dialog.data_row()) == (1, 3)
+    assert dialog.layout_choice() == previous
+    dialog.close()
+    dialog.deleteLater()
+    qapp.processEvents()
+
+
+def test_import_browse_asks_for_the_layout(qapp, tmp_path, monkeypatch):
+    """Opening a file shows its first lines and loads it with the chosen layout."""
+    path = _write_preamble_export(tmp_path)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(path), ""))
+    )
+    monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
+
+    window = MainWindow()
+    view = window.import_view
+    view._browse()
+
+    assert view._layout == CsvLayout(header_row=1, first_data_row=3)
+    assert view.column_combos["timestamp"].currentText() == "Time"
+    assert view.column_combos["hs"].currentText() == "Hs"
+    assert view.column_combos["tp"].currentText() == "Tp"
+    assert view.column_combos["wind_speed"].currentText() == "U10"
+    assert (
+        view.column_combos["current_speed"].currentText() == view.NOT_AVAILABLE_LABEL
+    )
+    series = view.series
+    assert series is not None
+    assert len(series) == 3
+    assert series.has_errors is False
+    np.testing.assert_allclose(series.hs, [1.0, 1.2, 1.4])
+    np.testing.assert_allclose(series.wind_speed, [5.0, 6.0, 7.0])
+    # The preview names the source column, so the mapping is visible.
+    assert view.preview_model.rowCount() == 3
+    assert view.preview_model.headerData(1, Qt.Orientation.Horizontal) == "Hs (m) [Hs]"
+    window.close()
+
+
+def test_cancelling_the_layout_dialog_loads_nothing(qapp, tmp_path, monkeypatch):
+    path = _write_preamble_export(tmp_path)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(path), ""))
+    )
+    monkeypatch.setattr(
+        CsvLayoutDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected
+    )
+
+    window = MainWindow()
+    view = window.import_view
+    view._browse()
+
+    assert view.series is None
+    assert view._layout is None
+    assert "not chosen" in view.status_label.text()
+    window.close()
+
+
+def test_choosing_the_layout_loads_a_preamble_file(qapp, tmp_path, monkeypatch):
+    """The preamble is read as data until *Rows...* places the header on line 2."""
+    path = _write_preamble_export(tmp_path)
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(path))
+    assert view._prepare_mapping() is True
+    view._apply_mapping()  # default layout: the preamble is taken for the names
+    assert view.series is None  # no timestamp column to bind yet
+    assert "Cannot load the data" in view.status_label.text()
+
+    monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
+    view._on_choose_layout()  # the "Rows..." button
+
+    assert view.series is not None
+    assert len(view.series) == 3
+    assert view.series.source_column("timestamp") == "Time"
+    assert view.series.source_column("hs") == "Hs"
+    assert window.statusBar().currentMessage() != ""
+    window.close()
+
+
+def test_hstp_grid_roundtrip(qapp):
+    table = HsTpTable(
+        [0.0, 1.0, 2.0],
+        [5.0, 10.0],
+        np.array([[True, False, True], [False, True, False]]),
+    )
+    grid = HsTpGrid(table)
+    out = grid.to_table()
+    assert out.shape == table.shape
+    assert np.array_equal(out.workable, table.workable)
+    grid.close()
+    grid.deleteLater()
+    qapp.processEvents()
+
+
+def test_hstp_grid_puts_the_hs_on_the_rows_and_the_tp_on_the_columns(qapp):
+    # workable is the model's (Tp, Hs) matrix: only Hs 0-1 m / Tp 4-6 s and Hs 1-2 m /
+    # Tp 6-8 s are workable, so the transpose is visible in the cells and the headers.
+    # The thresholds are the centres of those bands.
+    table = HsTpTable([0.5, 1.5], [5.0, 7.0], np.array([[True, False], [False, True]]))
+    grid = HsTpGrid(table)
+    assert grid.table.rowCount() == 2  # one row per Hs band
+    assert grid.table.columnCount() == 2  # one column per Tp band
+    # Every header names the two edges of its band.
+    assert grid.table.verticalHeaderItem(0).text() == "0 - 1"
+    assert grid.table.verticalHeaderItem(1).text() == "1 - 2"
+    assert grid.table.horizontalHeaderItem(0).text() == "4 - 6"
+    assert grid.table.horizontalHeaderItem(1).text() == "6 - 8"
+    assert grid.table.item(0, 0).checkState() == Qt.CheckState.Checked  # 0-1 m, 4-6 s
+    assert grid.table.item(0, 1).checkState() == Qt.CheckState.Unchecked  # 0-1 m, 6-8 s
+    assert grid.table.item(1, 0).checkState() == Qt.CheckState.Unchecked  # 1-2 m, 4-6 s
+    assert grid.table.item(1, 1).checkState() == Qt.CheckState.Checked  # 1-2 m, 6-8 s
+    grid.close()
+    grid.deleteLater()
+
+
+def test_a_hs_range_redraws_the_grid_at_once_and_keeps_the_ticks(qapp):
+    table = HsTpTable([0.5, 1.5], [6.0], np.array([[True, False]]))
+    grid = HsTpGrid(table)
+    # The controls follow the table they were handed, not the dialog's defaults: the two
+    # bands 0-1 and 1-2 m put the range at 0-2 m, and the single Tp band 5.5-6.5 s puts
+    # that axis at half a step either side of its centre.
+    assert grid.hs_min.value() == pytest.approx(0.0)
+    assert grid.hs_max.value() == pytest.approx(2.0)
+    assert grid.hs_step.value() == pytest.approx(1.0)
+    assert grid.tp_min.value() == pytest.approx(5.5)
+    assert grid.tp_max.value() == pytest.approx(6.5)
+
+    grid.hs_max.setValue(3.0)  # no Rebuild button: the grid follows on its own
+
+    assert grid.table.rowCount() == 3  # 0-1, 1-2 and 2-3 m
+    out = grid.to_table()
+    assert out.hs_thresholds.tolist() == [0.5, 1.5, 2.5]  # the centres of those bands
+    assert out.tp_thresholds.tolist() == [6.0]
+    # The ticked band stays ticked, the refused one stays refused, and the band the grid
+    # did not have repeats the limit it ended on instead of silently starting over.
+    assert out.workable[0, :].tolist() == [True, False, False]
+    grid.close()
+    grid.deleteLater()
+
+
+def test_a_hs_step_keeps_the_lowest_edge_and_still_covers_the_top(qapp):
+    # Hs runs 0.5-3.5 m in 1 m bands: a step change must not quietly re-base the grid at
+    # 0 m, which would move every band, and the top must stay the highest edge asked for.
+    table = HsTpTable([1.0, 2.0, 3.0], [4.0, 6.0], np.ones((2, 3), dtype=bool))
+    grid = HsTpGrid(table)
+    assert grid.hs_min.value() == pytest.approx(0.5)
+    assert grid.hs_max.value() == pytest.approx(3.5)
+    assert grid.table.verticalHeaderItem(0).text() == "0.5 - 1.5"
+
+    grid.hs_step.setValue(2.0)
+
+    out = grid.to_table()
+    assert out.hs_thresholds.tolist() == [1.5, 3.5]  # two 2 m bands, from 0.5 m up
+    assert grid.table.rowCount() == 2
+    assert grid.table.verticalHeaderItem(0).text() == "0.5 - 2.5"
+    assert grid.table.verticalHeaderItem(1).text() == "2.5 - 4.5"  # covers the 3.5 m top
+    # The step is readable in the summary as well as in the headers.
+    summary = grid.summary.text()
+    assert summary.startswith("2 Hs rows x 2 Tp columns")
+    assert "0.5 - 4.5 m every 2 m" in summary
+    grid.close()
+    grid.deleteLater()
+
+
+def test_a_tp_step_gives_every_column_the_same_width(qapp):
+    grid = HsTpGrid(HsTpTable([0.5, 1.5], [4.0], np.array([[True, True]])))
+    grid.tp_max.setValue(12.0)
+    grid.tp_step.setValue(3.0)
+
+    out = grid.to_table()
+    assert out.tp_thresholds.tolist() == [5.0, 8.0, 11.0]  # centres of three 3 s bands
+    table = grid.table
+    assert table.columnCount() == 3
+    headers = [
+        table.horizontalHeaderItem(c).text() for c in range(table.columnCount())
+    ]
+    assert headers == ["3.5 - 6.5", "6.5 - 9.5", "9.5 - 12.5"]  # 12 s is covered
+    widths = [
+        float(label.split(" - ")[1]) - float(label.split(" - ")[0]) for label in headers
+    ]
+    assert widths == pytest.approx([3.0, 3.0, 3.0])
+    grid.close()
+    grid.deleteLater()
+
+
+def test_a_step_that_does_not_divide_the_range_keeps_every_band_equal(qapp):
+    grid = HsTpGrid(HsTpTable([0.5, 1.5], [4.0], np.array([[True, True]])))
+    grid.hs_max.setValue(4.0)
+    grid.hs_step.setValue(1.5)
+
+    out = grid.to_table()
+    assert out.hs_thresholds.tolist() == [0.75, 2.25, 3.75]
+    # The last band is as wide as the others and simply covers the 4 m typed: a first or
+    # last row of another width is what made the grid look like it ignored the step.
+    headers = [
+        grid.table.verticalHeaderItem(r).text() for r in range(grid.table.rowCount())
+    ]
+    assert headers == ["0 - 1.5", "1.5 - 3", "3 - 4.5"]
+    grid.close()
+    grid.deleteLater()
+
+
+def test_the_default_grid_bands_match_the_step(qapp):
+    # The reported bug: the first row and the first column were half a step wide (0-0.5
+    # and 4-5) while every other row and column used the full step.
+    grid = HsTpGrid()
+    table = grid.table
+    rows = [table.verticalHeaderItem(r).text() for r in range(table.rowCount())]
+    columns = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert rows == ["0 - 1", "1 - 2", "2 - 3", "3 - 4"]
+    assert columns == [
+        "4 - 6", "6 - 8", "8 - 10", "10 - 12",
+        "12 - 14", "14 - 16", "16 - 18", "18 - 20",
+    ]
+    grid.close()
+    grid.deleteLater()
+
+
+def test_double_clicking_a_row_header_ticks_and_clears_the_whole_row(qapp):
+    # workable is the model's (Tp, Hs) matrix: Hs 0 m / Tp 4 s and Hs 1 m / Tp 6 s.
+    table = HsTpTable(
+        [0.0, 1.0],
+        [4.0, 6.0, 8.0],
+        np.array([[True, False], [False, True], [False, False]]),
+    )
+    grid = HsTpGrid(table)
+
+    def states(row: int) -> list[Qt.CheckState]:
+        return [grid.table.item(row, c).checkState() for c in range(3)]
+
+    grid.table.verticalHeader().sectionDoubleClicked.emit(0)  # not all ticked: tick it
+    assert states(0) == [Qt.CheckState.Checked] * 3
+    grid.table.verticalHeader().sectionDoubleClicked.emit(0)  # all ticked: clear it
+    assert states(0) == [Qt.CheckState.Unchecked] * 3
+    # A double click on one row leaves the others alone.
+    assert states(1) == [
+        Qt.CheckState.Unchecked,
+        Qt.CheckState.Checked,
+        Qt.CheckState.Unchecked,
+    ]
+    grid.close()
+    grid.deleteLater()
+
+
+def test_double_clicking_a_column_header_ticks_and_clears_the_whole_column(qapp):
+    table = HsTpTable([0.0, 1.0], [4.0, 6.0], np.array([[True, False], [False, False]]))
+    grid = HsTpGrid(table)
+
+    def states(column: int) -> list[Qt.CheckState]:
+        return [grid.table.item(r, column).checkState() for r in range(2)]
+
+    grid.table.horizontalHeader().sectionDoubleClicked.emit(1)
+    assert states(1) == [Qt.CheckState.Checked] * 2
+    grid.table.horizontalHeader().sectionDoubleClicked.emit(1)
+    assert states(1) == [Qt.CheckState.Unchecked] * 2
+    assert states(0) == [Qt.CheckState.Checked, Qt.CheckState.Unchecked]
+    grid.close()
+    grid.deleteLater()
+
+
+def test_activity_dialog_builds_activity(qapp):
+    dialog = ActivityDialog()
+    dialog.name_edit.setText("Test operation")
+    dialog.wind_spin.setValue(12.0)
+    dialog.current_spin.setValue(0.8)
+    dialog.duration_spin.setValue(4)
+    activity = dialog.result_activity()
+    assert activity.name == "Test operation"
+    assert activity.max_wind == pytest.approx(12.0)
+    assert activity.duration_hours == 4
+    dialog.close()
+    dialog.deleteLater()
+
+def _background(view, row, column):
+    """Background brush the model hands out for a cell (``None`` = plain cell)."""
+    model = view.table_model
+    return model.data(model.index(row, column), Qt.ItemDataRole.BackgroundRole)
+
+
+def _render_cell(image, view, row, column):
+    """Colour of a rendered cell, sampled near its top left corner (no text)."""
+    model = view.table_model
+    rect = view.table.visualRect(model.index(row, column))
+    return image.pixelColor(rect.topLeft() + QPoint(4, 3))
+
+
+def test_the_exceedance_table_shades_its_percentage_cells(qapp, tmp_path):
+    """The largest share takes the full tint; 0 %, a bound and an empty month stay plain."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    model = view.table_model
+
+    # Hs 1 and 3 m in January, 2 and 4 m in July at a 0.25 m step: each sample
+    # alone in its band, so a month cell is half of its month and 25 % of the year.
+    assert np.nanmax(view.analysis.percentages) == 50.0  # NaN = a month without samples
+    assert model.heat_maximum == 50.0  # the months reach 50 %, the year 25 %
+
+    shaded = _background(view, 4, FIRST_MONTH_COLUMN)  # January, 1-1.25 m: 50 %
+    assert shaded is not None
+    assert shaded.name() == HEAT_COLOR.name()
+    assert shaded.alpha() == HEAT_MAXIMUM_ALPHA
+
+    # Half of the maximum takes half of the opacity: the ramp is a square root.
+    year = _background(view, 4, YEAR_COLUMN)  # the same range over the year: 25 %
+    assert year.alpha() == round(HEAT_MAXIMUM_ALPHA * 0.5**0.5)
+    assert year.alpha() < shaded.alpha()
+
+    # Nothing fell in the first range, and February has no sample at all: both
+    # keep the normal background, which is what tells "0 %" from a shade.
+    assert _cell(view, 0, FIRST_MONTH_COLUMN) == "0.00"
+    assert _background(view, 0, FIRST_MONTH_COLUMN) is None
+    assert _cell(view, 4, FIRST_MONTH_COLUMN + 1) == "-"
+    assert _background(view, 4, FIRST_MONTH_COLUMN + 1) is None
+    # A bound is a value, not a share.
+    assert _background(view, 4, LOWER_COLUMN) is None
+    assert _background(view, 4, UPPER_COLUMN) is None
+
+    # A delegate only leaves the background to the model when it paints the cell
+    # itself, so the tint is checked on a rendered table too.
+    view.table.setAlternatingRowColors(False)  # both rows then share one base
+    window.resize(1000, 620)
+    window.show()
+    qapp.processEvents()
+    image = view.table.viewport().grab().toImage()
+    tinted = _render_cell(image, view, 4, FIRST_MONTH_COLUMN)
+    plain = _render_cell(image, view, 0, FIRST_MONTH_COLUMN)
+    assert tinted.blue() - tinted.red() > plain.blue() - plain.red() + 60
+    window.close()
+
+    qapp.processEvents()
+
+
+def test_the_hs_tp_table_shades_only_its_grid(qapp, tmp_path):
+    """Cells of the grid are tinted; the bounds and the Total column are not."""
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    model = view.table_model
+
+    # Four samples, each in its own cell: every filled cell holds 25 %, and the
+    # ramp peaks on the grid only - a row Total is always larger than the cells
+    # of its row and would flatten the whole table.
+    assert view.analysis.hs_totals.max() == 25.0
+    assert model.heat_maximum == 25.0
+    shaded = _background(view, 4, FIRST_TP_COLUMN + 6)  # 1-1.25 m / 6-7 s: 25 %
+    assert shaded.name() == HEAT_COLOR.name()
+    assert shaded.alpha() == HEAT_MAXIMUM_ALPHA
+
+    # An empty combination is 0 %, not a shade.
+    assert _hstp_cell(view, 0, FIRST_TP_COLUMN) == "0.00"
+    assert _background(view, 0, FIRST_TP_COLUMN) is None
+    # Nor do the two bound columns and the bold Total column take the tint.
+    for column in (LOWER_COLUMN, UPPER_COLUMN, model.total_column):
+        assert _background(view, 4, column) is None
+
+    # The rule delegate is installed on the whole view and paints those cells
+    # before the line: it must leave the model's background alone for the grid.
+    view.table.setAlternatingRowColors(False)
+    window.resize(1000, 620)
+    window.show()
+    qapp.processEvents()
+    image = view.table.viewport().grab().toImage()
+    tinted = _render_cell(image, view, 4, FIRST_TP_COLUMN + 6)
+    plain = _render_cell(image, view, 4, model.total_column)
+    assert tinted.blue() - tinted.red() > plain.blue() - plain.red() + 60
+    window.close()
+
+
+
+def test_the_colour_scale_switch_turns_the_tint_off_and_on(qapp, tmp_path):
+    """*Colour scale* repaints the cells; it never touches the numbers."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    model = view.table_model
+
+    assert view.heat_check.text() == "Colour scale"
+    assert view.heat_check.isChecked() is True  # on by default
+    assert model.heat_enabled is True
+    assert view.heat_scale.isHidden() is False  # a table is described
+
+    changes = []
+    model.dataChanged.connect(lambda *args: changes.append(args))
+    view.heat_check.setChecked(False)
+
+    assert model.heat_enabled is False
+    assert _background(view, 4, FIRST_MONTH_COLUMN) is None
+    assert view.heat_scale.isHidden() is True
+    # Every cell is asked to repaint in one go - the table is not reset, so the
+    # scroll position and the selection of a long table survive the switch.
+    assert len(changes) == 1
+    top_left, bottom_right, roles = changes[0]
+    assert (top_left.row(), top_left.column()) == (0, 0)
+    assert (bottom_right.row(), bottom_right.column()) == (
+        model.rowCount() - 1,
+        model.columnCount() - 1,
+    )
+    assert [int(role) for role in roles] == [int(Qt.ItemDataRole.BackgroundRole)]
+
+    view.heat_check.setChecked(True)
+    assert model.heat_enabled is True
+    assert _background(view, 4, FIRST_MONTH_COLUMN).alpha() == HEAT_MAXIMUM_ALPHA
+    assert view.heat_scale.isHidden() is False
+    # The switch changes a background, never a percentage.
+    assert _cell(view, 4, FIRST_MONTH_COLUMN) == "50.00"
+    window.close()
+
+
+def test_the_colour_scale_legend_follows_the_table(qapp, tmp_path):
+    """The legend describes the table on screen, and needs one to exist."""
+    window = MainWindow()
+    view = window.hstp_view
+    # Nothing to shade and nothing to describe before a file is loaded.
+    assert view.heat_check.isEnabled() is False
+    assert view.heat_scale.isHidden() is True
+    assert view.heat_scale.maximum == 0.0
+
+    _load_two_months(window, tmp_path)
+    assert view.heat_check.isEnabled() is True
+    assert view.heat_scale.isHidden() is False
+    assert view.heat_scale.maximum == view.table_model.heat_maximum == 25.0
+
+    # A deleted sample changes the shares, and the legend follows the new peak.
+    window.import_view.preview.selectRow(3)  # the 4.0 m / 7 s July sample
+    window.import_view._delete_selected_rows()
+    assert view.table_model.heat_maximum == pytest.approx(33.33)
+    assert view.heat_scale.maximum == view.table_model.heat_maximum
+    assert _background(view, 4, FIRST_TP_COLUMN + 6).alpha() == HEAT_MAXIMUM_ALPHA
+
+    # Without data the legend goes away again and the switch greys out.
+    view.set_series(None)
+    assert view.heat_check.isEnabled() is False
+    assert view.heat_scale.isHidden() is True
+    window.close()
+
+
+# -- the downtime tab ------------------------------------------------------
+
+
+def _downtime_library() -> bool:
+    try:
+        locate_library()
+        return True
+    except MarkovCoreError:
+        return False
+
+
+needs_core = pytest.mark.skipif(
+    not _downtime_library(), reason="Markov core library not built"
+)
+
+
+def _downtime_series(periods: int = 8784) -> MetoceanSeries:
+    """A year of hourly samples: a windy February and a rough April."""
+    timestamps = pd.date_range("2020-01-01", periods=periods, freq="h")
+    month = np.asarray(timestamps.month)
+    return MetoceanSeries(
+        timestamps=timestamps,
+        hs=np.where(month == 4, 3.0, 0.5),
+        tp=np.full(periods, 6.0),
+        wind_speed=np.where(month == 2, 25.0, 5.0),
+    )
+
+
+def _downtime_tasks():
+    """Two tasks: the second follows the first and waits in its own month."""
+    first = Activity(
+        "Export cable",
+        HsTpTable.all_workable(5.0),
+        max_current=1.0,
+        max_wind=20.0,
+        duration_hours=745.0,
+    )
+    second = Activity(
+        "Install turbine",
+        HsTpTable([0.25, 0.75, 1.25], [5.0], [[True, True, False]]),
+        max_current=1.0,
+        max_wind=30.0,
+        duration_hours=24.0,
+        links=[Link(first.uid)],
+    )
+    return first, second
+
+
+def test_downtime_tab_starts_empty(qapp):
+    window = MainWindow()
+    view = window.downtime_view
+    assert view.series is None
+    assert view.table.rowCount() == 0
+    assert view.table.columnCount() == 4
+    assert view.table.horizontalHeaderItem(0).text() == "Downtime (h)"
+    assert view.monthly_table.rowCount() == 12
+    assert view.monthly_table.columnCount() == 4
+    assert view.monthly_table.horizontalHeaderItem(0).text() == "Month"
+    assert view.monthly_table.horizontalHeaderItem(1).text() == "Workability"
+    # The monthly frame carries its own two buttons, and both wait for a run.
+    assert view.monthly_export_button.text() == "Export table as..."
+    assert view.daily_button.text() == "Show graph"
+    assert view.monthly_export_button.isEnabled() is False
+    assert view.daily_button.isEnabled() is False
+    assert view.curve_combo.count() == 0
+    assert view.years_spin.value() == 1000
+    # No run yet, so nothing to pick: only computed days and hours are on offer.
+    assert view.date_edit.isEnabled() is False
+    assert view.date_edit.date() == QDate(2001, 1, 1)
+    assert view.hour_combo.count() == 0
+    assert view.hour_combo.isEnabled() is False
+    assert view.start_label() == "no start date"
+    assert "cumulative probability" in view.summary_label.text()
+    window.close()
+
+
+def test_downtime_tab_lists_the_operations_of_the_sequence(qapp):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    assert [view.curve_combo.itemText(i) for i in range(view.curve_combo.count())] == [
+        "Total downtime",
+        "Project duration",
+        "Export cable",
+        "Install turbine",
+    ]
+    assert view.op_combo.currentText() == "Install turbine"
+    assert view.step_spin.value() == 60  # the interval of the file
+    assert view.table.rowCount() == 0
+    # Calling it again with the very same inputs leaves the tab as it is.
+    view.set_inputs(view.series, view.sequence)
+    assert view.curve_combo.count() == 4
+    window.close()
+
+
+def test_downtime_tab_lists_a_parallel_group_as_one_operation(qapp):
+    """Section 6.4.4, type 1: tasks that start together get one curve, not two."""
+    window = MainWindow()
+    view = window.downtime_view
+    series = _downtime_series()
+    first = Activity(
+        "Export cable",
+        HsTpTable.all_workable(5.0),
+        max_current=1.0,
+        max_wind=20.0,
+        duration_hours=24.0,
+    )
+    second = Activity(
+        "Install turbine",
+        HsTpTable.all_workable(5.0),
+        max_current=1.0,
+        max_wind=20.0,
+        duration_hours=24.0,
+        links=[Link(first.uid, LinkKind.START_TO_START)],
+    )
+    view.set_inputs(series, TaskSequence([first, second]))
+
+    assert [view.curve_combo.itemText(i) for i in range(view.curve_combo.count())] == [
+        "Total downtime",
+        "Project duration",
+        "Export cable + Install turbine",
+    ]
+    assert view.op_combo.count() == 1
+    assert view.op_combo.currentText() == "Export cable + Install turbine"
+
+    # Breaking the group puts the two tasks back as operations of their own.
+    view.set_inputs(series, TaskSequence(_downtime_tasks()))
+    assert view.curve_combo.count() == 4
+    assert view.op_combo.currentText() == "Install turbine"
+    window.close()
+
+
+@needs_core
+def test_downtime_tab_runs_the_sequence(qapp, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    complaints = []
+    monkeypatch.setattr(
+        QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
+    )
+    view.years_spin.setValue(50)
+    view._sweep(1)  # the whole year, one start a day at 00:00
+    assert complaints == []  # no complaint, no dialog to block on
+
+    assert view.table.rowCount() > 0
+    assert view.table.item(0, 0).text() == "0.0"
+    assert view.table.item(0, 1).text() == "0.00"
+    # The last row holds every sample.
+    assert view.table.item(view.table.rowCount() - 1, 1).text() == "100.00"
+    # One start a day over the whole year, at 00:00: the table shows 1 January.
+    assert len(view._results) == 365
+    assert view.date_edit.isEnabled() is True
+    assert view.date_edit.date() == QDate(2001, 1, 1)
+    assert [view.hour_combo.itemText(index) for index in range(
+        view.hour_combo.count())] == ["00:00"]
+    assert view.start_label() == "1 January 00:00"
+    assert "P50" in view.summary_label.text()
+    assert "DKW epsilon" in view.summary_label.text()
+    assert "Core library:" in view.log.toPlainText()
+    assert "thesis" not in view.log.toPlainText().lower()
+    assert "Install turbine" in view.log.toPlainText()
+    # The monthly table follows the operation picker: the second task only ever
+    # runs in April (inside the influence period), the first one waits in
+    # February, which its own workability shows.
+    april = view.monthly_table.item(3, 1).text()
+    assert april == "1.000"
+    assert view.monthly_table.item(0, 1).text() == "0.000"  # no January steps
+    view.op_combo.setCurrentIndex(0)
+    assert view.monthly_table.item(0, 1).text() == "1.000"  # January is workable
+    assert view.monthly_table.item(1, 1).text() == "0.000"  # February is not
+
+    # Another curve is the same run: no new simulation, a new table.
+    view.curve_combo.setCurrentIndex(3)  # the second operation
+    assert view.table.item(0, 1).text() == "100.00"  # the link spares it any wait
+    view.curve_combo.setCurrentIndex(1)  # project duration
+    assert view.table.item(0, 0).text() == "0.0"
+    assert view.table.item(0, 1).text() == "0.00"
+    window.close()
+
+
+# -- choosing the runs a day: the whole year at those hours -------------------
+
+
+def test_the_runs_per_day_dialog_says_what_the_sweep_costs(qapp):
+    from app.views.sweep_dialog import RunsPerDayDialog
+
+    dialog = RunsPerDayDialog(None, runs_per_day=2, years=500)
+    try:
+        assert dialog.windowTitle() == "Downtime analysis"
+        assert dialog.runs_spin.minimum() == 1
+        assert dialog.runs_spin.maximum() == 24
+        assert dialog.runs_spin.value() == 2
+        assert dialog.runs_per_day() == 2
+        # The hint counts the runs and names the hours before the user agrees.
+        assert "730 run(s)" in dialog.info_label.text()
+        assert "00:00 and 12:00" in dialog.info_label.text()
+        assert "500 simulated year(s)" in dialog.info_label.text()
+        dialog.runs_spin.setValue(1)  # the default: one start a day
+        assert dialog.runs_per_day() == 1
+        assert "365 run(s)" in dialog.info_label.text()
+        assert "at 00:00" in dialog.info_label.text()
+        dialog.runs_spin.setValue(24)  # one start an hour
+        assert "8760 run(s)" in dialog.info_label.text()
+        assert "23:00" in dialog.info_label.text()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+@needs_core
+def test_run_asks_how_many_runs_a_day_before_computing(qapp, monkeypatch):
+    """*Run* asks first: a cancelled dialog runs nothing, an answer sweeps it."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    view.years_spin.setValue(20)
+
+    monkeypatch.setattr(view, "_choose_runs_per_day", lambda: (False, 1))
+    assert view._run() is False  # cancelled: no simulation, no table
+    assert view.table.rowCount() == 0
+    assert view.hour_combo.count() == 0
+    assert view.date_edit.isEnabled() is False
+
+    requested = []
+    monkeypatch.setattr(view, "_choose_runs_per_day", lambda: (True, 3))
+    monkeypatch.setattr(view, "_sweep", lambda runs: requested.append(runs) or True)
+    assert view._run() is True
+    assert requested == [3]  # the answer is what was swept
+    window.close()
+
+
+@needs_core
+def test_a_sweep_computes_every_day_of_the_year_at_its_hours(qapp, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    complaints = []
+    monkeypatch.setattr(
+        QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
+    )
+    view.years_spin.setValue(20)
+
+    assert view._sweep(2) is True  # twice a day: 00:00 and 12:00
+    assert complaints == []
+    # One run per day and hour, over the whole year.
+    assert len(view._results) == 730
+    assert set(view._results) == {
+        (month, day, hour) for month, day in year_days() for hour in (0, 12)
+    }
+    result = view._results[(4, 1, 0)]
+    assert result["downtime"].shape[1] == 2  # the three kinds of sample
+    assert result["total"].size == 20  # one per simulated year
+    assert "every day of the year was computed at 00:00 and 12:00 (730 " in (
+        view.summary_label.text()
+    )
+    # The hour combo offers exactly the two computed hours, the first selected.
+    assert [view.hour_combo.itemText(index) for index in range(2)] == [
+        "00:00",
+        "12:00",
+    ]
+    assert view.current_hour() == 0
+    assert view.hour_combo.isEnabled() is True
+    assert view.date_edit.date() == QDate(2001, 1, 1)
+    assert view.start_label() == "1 January 00:00"
+
+    # Another day is another run of the same sweep: no simulation.
+    sweeps = []
+    monkeypatch.setattr(
+        view, "_sweep", lambda runs=1: sweeps.append(runs) or True
+    )
+    view.date_edit.setDate(QDate(2001, 4, 6))
+    assert sweeps == []
+    assert view._result is view._results[(4, 6, 0)]
+    assert view.start_label() == "6 April 00:00"
+    assert "Start: 6 April 00:00" in view.log.toPlainText()
+    # So is another hour of the same day.
+    view.hour_combo.setCurrentIndex(1)  # 12:00
+    assert sweeps == []
+    assert view.current_hour() == 12
+    assert view._result is view._results[(4, 6, 12)]
+    assert view.start_label() == "6 April 12:00"
+    assert "Start: 6 April 12:00" in view.log.toPlainText()
+    assert view._start_step > 0  # noon is not the first step of the year
+
+    # The same day and hour can be named as a date, for callers that have one.
+    assert view.set_start(QDate(2001, 5, 3), 12) is True
+    assert view.start_label() == "3 May 12:00"
+    assert view.set_start(QDate(2001, 5, 3), 6) is False  # 06:00 was not computed
+    assert view.set_start(QDate(2001, 2, 29), 0) is False  # no 29 February
+    assert view.start_label() == "3 May 12:00"  # a refused pick changes nothing
+    window.close()
+
+
+# -- the coupled pair of section 6.4.3 --------------------------------------
+
+
+@needs_core
+def test_downtime_tab_runs_a_coupled_pair(qapp, monkeypatch):
+    """A coupled pair is one joint chain: the second task starts as the first ends."""
+    window = MainWindow()
+    view = window.downtime_view
+    first = Activity(
+        "Export cable",
+        HsTpTable.all_workable(5.0),
+        max_current=1.0,
+        max_wind=20.0,
+        duration_hours=48.0,
+    )
+    second = Activity(
+        "Install turbine",
+        HsTpTable.all_workable(5.0),
+        max_current=1.0,
+        max_wind=30.0,
+        duration_hours=24.0,
+        links=[Link(first.uid, LinkKind.COUPLED)],
+    )
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    complaints = []
+    monkeypatch.setattr(
+        QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
+    )
+    view.years_spin.setValue(50)
+    assert view._sweep(1) is True  # the whole year, one start a day
+    assert complaints == []
+    # February is the month the pair has to wait out: start there.
+    assert view.set_start(QDate(2001, 2, 1)) is True
+    assert view.start_label() == "1 February 00:00"
+
+    # The pair only advances while both operations are workable, so it waits out
+    # February - 672 h - and then works 48 h + 24 h back to back. The wait is the
+    # first operation's alone; the second one carries none of it.
+    assert view._inputs.coupled == [0, 1]
+    assert view._result["downtime"][0, 0] == pytest.approx(672.0)
+    assert view._result["downtime"][0, 1] == pytest.approx(0.0)
+    assert view._result["project"][0] == pytest.approx(744.0)
+
+    log = view.log.toPlainText()
+    assert "coupled: one joint chain" in log
+    # The log stops with the operations: no model-assumptions paragraph follows.
+    assert "What the model assumes" not in log
+    assert "thesis" not in log.lower()
+    window.close()
+
+
+# -- exporting the downtime table (roadmap §8) ------------------------------
+@needs_core
+def test_downtime_export_writes_the_table_as_csv(qapp, tmp_path, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    messages = []
+    view.statusMessage.connect(messages.append)
+
+    # Nothing to export before a run.
+    assert view.export_button.isEnabled() is False
+    assert view._export_table() is None
+
+    view.years_spin.setValue(50)
+    assert view._sweep(1) is True
+    assert view.export_button.isEnabled() is True
+    # A series built in memory has no folder: the proposal is the home folder.
+    assert view._default_export_path() == Path.home() / "downtime_total.csv"
+
+    total = tmp_path / "downtime_total.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(total), "CSV files (*.csv)"),
+    )
+    assert view._export_table() == total
+    assert messages == [f"Exported {view.table.rowCount()} row(s) to {total.name}."]
+    assert view._export_dir == tmp_path
+
+    frame = pd.read_csv(total)
+    assert list(frame.columns) == [
+        "Downtime (h)",
+        "Cumulative probability",
+        "95 % lower bound",
+        "95 % upper bound",
+    ]
+    rows = view.table.rowCount()
+    assert len(frame) == rows  # one row per band, no index column
+    # The numbers written are the ones on screen, digit for digit.
+    last = rows - 1
+    assert f"{frame['Cumulative probability'].iloc[last]:.2f}" == (
+        view.table.item(last, 1).text()
+    )
+    assert frame["Cumulative probability"].iloc[last] == pytest.approx(100.0)
+    assert frame["Downtime (h)"].iloc[last] == pytest.approx(
+        float(view.table.item(last, 0).text())
+    )
+    assert frame["95 % upper bound"].iloc[last] == pytest.approx(100.0)
+
+    # Another curve: another file name, and that curve's own numbers.
+    view.curve_combo.setCurrentIndex(1)  # project duration
+    assert view._default_export_path() == tmp_path / "downtime_project.csv"
+    project = tmp_path / "downtime_project.csv"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(project), "")
+    )
+    assert view._export_table() == project
+    assert project.read_text(encoding="utf-8") != total.read_text(encoding="utf-8")
+
+    # A task's own column is named after the task, as a file name.
+    view.curve_combo.setCurrentIndex(3)  # "Install turbine"
+    assert view._default_export_path().name == "downtime_install_turbine.csv"
+
+    # Cancelling writes nothing, and the next dialog opens where the last one did.
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *args, **kwargs: ("", "")
+    )
+    assert view._export_table() is None
+    assert view._default_export_path() == tmp_path / "downtime_install_turbine.csv"
+
+    # A plan change greys the button out again.
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert view.export_button.isEnabled() is False
+    window.close()
+
+
+# -- the downtime graph (roadmap §9) ---------------------------------------
+@needs_core
+def test_the_downtime_graph_draws_the_table_against_downtime(qapp, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    # No table, no graph.
+    assert view.chart_button.isEnabled() is False
+    assert view._show_chart() is None
+
+    view.years_spin.setValue(50)
+    assert view._sweep(1) is True
+    assert view.chart_button.isEnabled() is True
+    dialog = view._show_chart()
+    try:
+        table = view._table
+        assert dialog.isVisible() is True
+        # One curve per column of the table, in the table's own words.
+        assert list(dialog.curve_series) == [
+            "Cumulative probability",
+            "95 % lower bound",
+            "95 % upper bound",
+        ]
+        assert list(dialog.checkboxes) == list(dialog.curve_series)
+        # Qt's own legend cannot carry controls: the check boxes replace it.
+        assert dialog.chart.legend().isVisible() is False
+        assert all(box.isChecked() for box in dialog.checkboxes.values())
+
+        cumulative = dialog.curve_series["Cumulative probability"]
+        lower = dialog.curve_series["95 % lower bound"]
+        upper = dialog.curve_series["95 % upper bound"]
+        assert cumulative.count() == int(table.downtime.size)
+        # The x axis is the downtime, the y axis the probability in percent: the
+        # curves are the table's own three columns, point for point.
+        np.testing.assert_allclose(
+            [point.x() for point in cumulative.points()], table.downtime
+        )
+        np.testing.assert_allclose(
+            [point.y() for point in cumulative.points()], table.probability * 100.0
+        )
+        np.testing.assert_allclose(
+            [point.y() for point in lower.points()], table.lower * 100.0
+        )
+        np.testing.assert_allclose(
+            [point.y() for point in upper.points()], table.upper * 100.0
+        )
+        # The y axis is the full probability scale; the x axis ends on the last band.
+        assert dialog.axis_y.min() == 0.0
+        assert dialog.axis_y.max() == 100.0
+        assert dialog.axis_y.tickCount() == downtime_chart.Y_AXIS_TICK_COUNT
+        assert dialog.axis_x.min() == 0.0
+        assert dialog.axis_x.max() == pytest.approx(float(table.downtime[-1]))
+        assert dialog.axis_x.titleText() == "Downtime (h)"
+        # The three curves are told apart by pen width and by colour.
+        assert cumulative.pen().widthF() == downtime_chart.CUMULATIVE_LINE_WIDTH
+        assert lower.pen().widthF() == downtime_chart.BOUND_LINE_WIDTH
+        assert upper.pen().widthF() == downtime_chart.BOUND_LINE_WIDTH
+        assert _swatch_color(dialog.checkboxes["95 % lower bound"]) == (
+            downtime_chart.LOWER_COLOR
+        )
+        assert _swatch_color(dialog.checkboxes["95 % upper bound"]) == (
+            downtime_chart.UPPER_COLOR
+        )
+        assert _swatch_color(dialog.checkboxes["Cumulative probability"]) == (
+            downtime_chart.CUMULATIVE_COLOR
+        )
+
+        # A second click raises the very same window.
+        assert view._show_chart() is dialog
+
+        # Another curve is another column of the same run, not a new simulation.
+        runs = []
+        sweeps = []
+        original = view._run
+        original_sweep = view._sweep
+        monkeypatch.setattr(view, "_run", lambda: runs.append(1) or original())
+        monkeypatch.setattr(
+            view, "_sweep", lambda runs=1: sweeps.append(runs) or original_sweep(runs)
+        )
+        dialog.curve_combo.setCurrentIndex(1)  # project duration
+        assert runs == [] and sweeps == []
+        assert view.curve_combo.currentIndex() == 1
+        assert dialog.table is view._table
+        assert dialog.chart.title().startswith("Project duration from 1 January 00:00")
+        assert cumulative.count() == int(view._table.downtime.size)
+        np.testing.assert_allclose(
+            [point.y() for point in cumulative.points()],
+            view._table.probability * 100.0,
+        )
+
+        # Another start is one of the days and hours the sweep computed: the tab
+        # re-reads that run - still no simulation - and the window follows.
+        assert dialog.date_edit.date() == QDate(2001, 1, 1)
+        assert [dialog.hour_combo.itemText(index) for index in range(
+            dialog.hour_combo.count())] == ["00:00"]
+        assert dialog.hour_combo.isEnabled() is True
+        dialog.date_edit.setDate(QDate(2001, 1, 4))
+        assert runs == [] and sweeps == []
+        assert view.date_edit.date() == QDate(2001, 1, 4)
+        assert dialog.date_edit.date() == QDate(2001, 1, 4)
+        assert view.start_label() == "4 January 00:00"
+        assert view._result is view._results[(1, 4, 0)]
+        assert "Start: 4 January 00:00" in view.log.toPlainText()
+        assert dialog.chart.title().startswith("Project duration from 4 January 00:00")
+        assert dialog.table is view._table
+        np.testing.assert_allclose(
+            [point.x() for point in cumulative.points()], view._table.downtime
+        )
+
+        # One curve can be hidden, and a redraw keeps that choice.
+        dialog.checkboxes["95 % upper bound"].setChecked(False)
+        assert upper.isVisible() is False
+        assert cumulative.isVisible() is True and lower.isVisible() is True
+        dialog.curve_combo.setCurrentIndex(0)  # another table, the same window
+        assert upper.isVisible() is False
+        assert dialog.checkboxes["95 % upper bound"].isChecked() is False
+
+        # Opening the window again starts with every curve shown.
+        dialog.close()
+        assert view._show_chart() is dialog
+        assert all(box.isChecked() for box in dialog.checkboxes.values())
+        assert all(series.isVisible() for series in dialog.curve_series.values())
+    finally:
+        window.close()
+
+
+@needs_core
+def test_a_refused_run_or_a_new_plan_closes_the_downtime_graph(qapp, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    view.years_spin.setValue(50)
+    assert view._sweep(1) is True
+    dialog = view._show_chart()
+    assert dialog.isVisible() is True
+
+    complaints = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
+    )
+    # The model reads the record's own interval: 30 min is not one of its steps.
+    view.step_spin.setValue(30)
+    assert view._sweep(1) is False
+    assert dialog.isVisible() is False
+    assert complaints and "1 h apart" in complaints[0]
+
+    # The graph also goes with the plan it was run for: another sequence is
+    # another set of columns, so the window is closed rather than left stale.
+    assert view._show_chart().isVisible() is True
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert dialog.isVisible() is False
+    window.close()
+
+
+# -- the monthly diagnostics as a file, and the daily graph -------------------
+@needs_core
+def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    messages = []
+    view.statusMessage.connect(messages.append)
+
+    # Nothing to export before a run; the proposal is named after the operation.
+    assert view.monthly_export_button.isEnabled() is False
+    assert view._export_monthly() is None
+    assert view._default_monthly_path().name == "monthly_install_turbine.csv"
+
+    view.years_spin.setValue(50)
+    assert view._sweep(1) is True
+    assert view.monthly_export_button.isEnabled() is True
+
+    target = tmp_path / "monthly_install_turbine.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), "CSV files (*.csv)"),
+    )
+    assert view._export_monthly() == target
+    assert messages == [
+        f"Exported the monthly diagnostics of Install turbine to {target.name}."
+    ]
+    assert view._export_dir == tmp_path
+
+    frame = pd.read_csv(target)
+    assert list(frame.columns) == [
+        "Month",
+        "Workability",
+        "Mean waiting (h)",
+        "SD waiting (h)",
+    ]
+    assert len(frame) == 12  # one row per month, no index column
+    assert frame["Month"].iloc[3] == "April"  # spelled out, not the table's "Apr"
+    # The numbers written are the ones on screen, digit for digit.
+    for row in range(12):
+        assert f"{frame['Workability'].iloc[row]:.3f}" == (
+            view.monthly_table.item(row, 1).text()
+        )
+        for column, name in ((2, "Mean waiting (h)"), (3, "SD waiting (h)")):
+            assert f"{frame[name].iloc[row]:.2f}" == (
+                view.monthly_table.item(row, column).text()
+            )
+    # The second task only ever runs in April, so its own file differs.
+    view.op_combo.setCurrentIndex(0)  # "Export cable"
+    assert view._default_monthly_path() == tmp_path / "monthly_export_cable.csv"
+
+    # Cancelling writes nothing, and the next dialog opens where the last one did.
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *args, **kwargs: ("", "")
+    )
+    assert view._export_monthly() is None
+
+    # A plan change greys the buttons out again.
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert view.monthly_export_button.isEnabled() is False
+    window.close()
+
+
+@needs_core
+def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    # Nothing has been run: no button, no scope, no curve.
+    assert view.daily_button.isEnabled() is False
+    assert view._show_daily_chart() is None
+    assert view.daily_scopes() == []
+    assert view.daily_curves(daily.DOWNTIME_METRIC) is None
+    assert view.daily_curves("no such metric") is None
+
+    view.years_spin.setValue(50)
+    assert view._sweep(1) is True
+    assert view.daily_button.isEnabled() is True
+    # The scope offers the whole project first, then every task in plan order.
+    assert view.daily_scopes() == ["Full project", "Export cable", "Install turbine"]
+
+    dialog = view._show_daily_chart()
+    try:
+        assert dialog.isVisible() is True
+        assert dialog.tab is view
+        assert [
+            dialog.metric_combo.itemText(index)
+            for index in range(dialog.metric_combo.count())
+        ] == list(daily.METRICS)
+        assert [
+            dialog.scope_combo.itemText(index)
+            for index in range(dialog.scope_combo.count())
+        ] == view.daily_scopes()
+        # One curve per percentile, cool to warm, behind a check box each.
+        assert list(dialog.curve_series) == ["P25", "P50", "P60", "P70", "P80", "P90"]
+        assert list(dialog.checkboxes) == list(dialog.curve_series)
+        assert dialog.chart.legend().isVisible() is False
+        assert all(box.isChecked() for box in dialog.checkboxes.values())
+        median = dialog.curve_series["P50"]
+        assert median.pen().widthF() == daily_chart.MEDIAN_LINE_WIDTH
+        assert dialog.curve_series["P25"].pen().widthF() == (
+            daily_chart.CURVE_LINE_WIDTH
+        )
+        assert _swatch_color(dialog.checkboxes["P90"]) == daily_chart.CURVE_COLORS[90.0]
+
+        # One point per day of the model's year: 365 of them, no 29 February.
+        curves = view.daily_curves(daily.DOWNTIME_METRIC, 0)
+        assert curves.label == daily.PROJECT_LABEL
+        assert curves.source == "the 50 simulated year(s) of the 00:00 run of every day"
+        for series in dialog.curve_series.values():
+            assert series.count() == daily.DAY_COUNT
+        np.testing.assert_allclose(
+            [point.x() for point in median.points()], curves.days
+        )
+        np.testing.assert_allclose(
+            [point.y() for point in median.points()], curves.curve(50.0)
+        )
+        # The six curves are ordered, and the band between them is the spread.
+        p25 = np.array([point.y() for point in dialog.curve_series["P25"].points()])
+        p90 = np.array([point.y() for point in dialog.curve_series["P90"].points()])
+        assert np.all(p25 <= p90 + 1e-9)
+        # The x axis names the months; the y axis ends on a round number above the
+        # tallest curve, because a downtime has no natural top.
+        assert dialog.axis_x.titleText() == "Day of the year"
+        assert dialog.axis_x.min() == 1.0
+        assert dialog.axis_x.max() == float(daily.DAY_COUNT)
+        assert dialog.axis_y.titleText() == daily.DOWNTIME_METRIC
+        assert dialog.axis_y.min() == 0.0
+        assert dialog.axis_y.max() >= curves.maximum()
+
+        # A task is another column of the same run: no simulation, a new grid.
+        sweeps = []
+        original_sweep = view._sweep
+        monkeypatch.setattr(
+            view, "_sweep", lambda runs=1: sweeps.append(runs) or original_sweep(runs)
+        )
+        dialog.scope_combo.setCurrentIndex(1)  # "Export cable"
+        assert sweeps == []
+        task = view.daily_curves(daily.DOWNTIME_METRIC, 1)
+        assert task.label == "Export cable"
+        np.testing.assert_allclose(
+            [point.y() for point in median.points()], task.curve(50.0)
+        )
+        # A scope past the last task falls back to the whole project.
+        assert view.daily_curves(daily.DOWNTIME_METRIC, 99).label == (
+            daily.PROJECT_LABEL
+        )
+
+        # The record's own diagnostics come from the hindcast, not from the model.
+        dialog.metric_combo.setCurrentIndex(2)  # workability
+        assert sweeps == []
+        assert dialog.axis_y.titleText() == daily.WORKABILITY_METRIC
+        # A share has a natural top: the full scale, one tick per 10 %.
+        assert dialog.axis_y.min() == 0.0
+        assert dialog.axis_y.max() == daily_chart.PERCENT_METRIC_MAXIMUM
+        assert dialog.axis_y.tickCount() == daily_chart.PERCENT_TICK_COUNT
+        share = view.daily_curves(daily.WORKABILITY_METRIC, 1)
+        assert share.source == "the 1 year(s) of the hindcast"
+        # The record has one year, so the six curves sit on it: February blows at
+        # 25 m/s and April carries a 3 m sea state, so the task cannot work then.
+        february = daily.day_number(2, 15) - 1
+        july = daily.day_number(7, 1) - 1
+        assert share.curve(50.0)[february] == pytest.approx(0.0)
+        assert share.curve(50.0)[july] == pytest.approx(100.0)
+        np.testing.assert_allclose(
+            [point.y() for point in median.points()], share.curve(50.0)
+        )
+
+        # Waiting time is the third metric, and it grows through a storm.
+        dialog.metric_combo.setCurrentIndex(1)  # window waiting
+        assert dialog.axis_y.titleText() == daily.WAITING_METRIC
+        waiting = view.daily_curves(daily.WAITING_METRIC, 1)
+        assert waiting.curve(50.0)[july] == pytest.approx(0.0)
+        assert waiting.curve(50.0)[daily.day_number(2, 28) - 1] > 0.0
+
+        # One curve can be hidden, and a redraw keeps that choice.
+        dialog.checkboxes["P90"].setChecked(False)
+        assert dialog.curve_series["P90"].isVisible() is False
+        dialog.scope_combo.setCurrentIndex(0)  # another scope, the same window
+        assert dialog.curve_series["P90"].isVisible() is False
+
+        # Opening the window again starts with every curve shown.
+        dialog.close()
+        assert view._show_daily_chart() is dialog
+        assert all(box.isChecked() for box in dialog.checkboxes.values())
+        assert all(series.isVisible() for series in dialog.curve_series.values())
+    finally:
+        window.close()
+
+
+@needs_core
+def test_a_refused_run_or_a_new_plan_closes_the_daily_graph(qapp, monkeypatch):
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    view.years_spin.setValue(50)
+    assert view._sweep(1) is True
+    dialog = view._show_daily_chart()
+    assert dialog.isVisible() is True
+
+    complaints = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
+    )
+    # The model reads the record's own interval: 30 min is not one of its steps.
+    view.step_spin.setValue(30)
+    assert view._sweep(1) is False
+    assert dialog.isVisible() is False
+    assert complaints and "1 h apart" in complaints[0]
+
+    # The graph also goes with the plan it was run for.
+    assert view._show_daily_chart().isVisible() is True
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert dialog.isVisible() is False
+    window.close()
+
+
+def test_the_activity_grid_opens_from_its_table_cell(qapp, monkeypatch):
+    """Roadmap §7 through the real window: double click the cell, get the task's grid."""
+    window = MainWindow()
+    view = window.activity_view
+    first, second = _downtime_tasks()
+    view.set_sequence(TaskSequence([first, second]))
+    opened: list[HsTpTable] = []
+
+    def fake_exec(self) -> int:
+        opened.append(self.grid.to_table())
+        # The click a user would make: close the last Hs band, then accept.
+        grid = self.grid
+        for column in range(grid.table.columnCount()):
+            grid.table.item(grid.table.rowCount() - 1, column).setCheckState(
+                Qt.CheckState.Unchecked
+            )
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(HsTpDialog, "exec", fake_exec)
+
+    row = view.table_model.index(1, GRID_COLUMN)
+    assert view.table_model.data(row) == "3 Hs x 1 Tp"  # Hs first, as the panel reads it
+    view.table.selectRow(1)
+    view.table.activated.emit(row)
+
+    assert opened == [second.hs_tp_table]  # the task's own grid came up
+    edited = view.sequence[1]
+    assert edited.uid == second.uid and edited.name == "Install turbine"
+    assert edited.hs_tp_table.is_workable(1.25, 5.0) is False  # the band was closed
+    assert edited.hs_tp_table.is_workable(0.25, 5.0) is True
+    # The panel offers the same way in, and it went through the same commit path.
+    assert view.detail.grid_button.text() == "Edit grid..."
+    window.close()
+
+
+def test_the_activity_gantt_keeps_its_ruler_above_the_rows(qapp):
+    """The tab's chart: the hours pinned above the rows, and one bar for the zoom."""
+    window = MainWindow()
+    window.resize(1100, 820)
+    window.show()
+    qapp.processEvents()
+    view = window.activity_view
+    window.tabs.setCurrentWidget(view)  # the page has to be laid out to be measured
+    qapp.processEvents()
+    panel = view.gantt
+    assert panel.timeline is view.timeline  # one Gantt, reached by either name
+    assert panel.ruler.timeline is view.timeline  # the ruler draws that Gantt's axis
+    assert panel.bar.isHidden() is True  # nothing is zoomed, so no bar to drag
+
+    first, second = _downtime_tasks()
+    view.set_sequence(TaskSequence([first, second]))
+    qapp.processEvents()
+    assert view.timeline.zoom == pytest.approx(1.0)  # the whole plan, opening a plan
+
+    view.zoom_in_button.click()
+    qapp.processEvents()
+    assert view.timeline.zoom > 1.0
+    assert panel.bar.isHidden() is False  # part of the plan left the window
+
+    view.fit_button.click()
+    qapp.processEvents()
+    assert view.timeline.zoom == pytest.approx(1.0)
+    assert panel.bar.isHidden() is True  # and the bar goes away with the overflow
+    window.close()
+
+
+# -- filling the gaps on the import tab (roadmap §3) ------------------------
+def _gap_csv(path, hours=(3, 4), span=10):
+    """Hourly Hs/Tp/wind record with the given hours of the span left out.
+
+    ``Hs`` rises by 0.1 m an hour, so a spline through the samples gives a known
+    value for an hour the file does not have (hour 3 of the default fixture is
+    1.3 m), and every measured sample keeps its own value.
+    """
+    kept = [hour for hour in range(span) if hour not in set(hours)]
+    csv = path / "gapped.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=span, freq="h")[kept],
+            "Hs": [1.0 + 0.1 * hour for hour in kept],
+            "Tp": [6.0 + 0.1 * hour for hour in kept],
+            "Windspeed": [5.0 + 0.1 * hour for hour in kept],
+        }
+    ).to_csv(csv, index=False)
+    return csv
+
+
+def _load_gapped(window, tmp_path, hours=(3, 4), span=10):
+    """Import a record with a hole in it and return the import view."""
+    csv = _gap_csv(tmp_path, hours, span)
+    window.import_view.path_edit.setText(str(csv))
+    window.import_view._load()
+    return window.import_view
+
+
+def test_a_gapped_record_is_offered_a_fill_on_load(qapp, tmp_path):
+    """The strip says what the gap is and what filling it would mean."""
+    window = MainWindow()
+    view = _load_gapped(window, tmp_path, hours=(3,))  # 10 hourly samples, 3 missing
+
+    assert view.preview_model.rowCount() == 9
+    assert view.series.has_errors is True  # the gap refuses the analysis
+    assert "Loaded with ERRORS" in view.status_label.text()
+
+    # The strip names the record's own step first: it is the grid the fill lands on.
+    assert view.proposal.isHidden() is False
+    assert view._proposal_kind == "gaps"
+    text = view.proposal_label.text()
+    assert (
+        "The record is 1 h apart and has 1 gap(s) - about 1 missing sample(s), the "
+        "longest 1 h" in text
+    )
+    # ...then what one press will do, by class of hole. There is no limit to raise.
+    assert "the 1 gap(s) of up to 24 h (1 sample(s)) are interpolated by cubic" in text
+    assert "Filling them keeps that interval exactly" in text
+    assert "not measured" in text
+    assert "disk is not changed" in text
+    assert view.dismiss_button.text() == "Not now"
+
+    assert view.fill_button.text() == "Fill gaps"
+    assert view.fill_button.isEnabled() is True
+    window.close()
+
+
+def _two_year_csv(path, name="two_years.csv"):
+    """4-hourly record over two calendar years, with one small and one wide hole.
+
+    The first year is what the wide hole is filled from - the same day and hour of
+    the year before - while the 4 h hole is read off its own neighbours.
+    """
+    grid = pd.date_range("2019-01-01", "2020-12-31 20:00", freq="4h")
+    hole = (grid == pd.Timestamp("2020-03-01 04:00")) | (
+        (grid >= pd.Timestamp("2020-07-01")) & (grid < pd.Timestamp("2020-07-03"))
+    )
+    csv = path / name
+    pd.DataFrame(
+        {
+            "timestamp": grid[~hole],
+            "Hs": [1.0 + day / 100.0 for day in grid.day[~hole]],
+            "Tp": [6.0 + day / 100.0 for day in grid.day[~hole]],
+        }
+    ).to_csv(csv, index=False)
+    return csv, grid
+
+
+def test_one_press_fills_the_small_and_the_wide_holes(qapp, tmp_path, monkeypatch):
+    """The record decides the method: nothing is asked, and nothing is left over."""
+    csv, grid = _two_year_csv(tmp_path)
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    gaps = find_gaps(view.series)
+    assert [gap.hours for gap in gaps] == [4.0, 48.0]
+    assert [gap.is_wide for gap in gaps] == [False, True]
+    assert view.proposal.isHidden() is False
+    text = view.proposal_label.text()
+    assert "the 1 wider one(s) (12 sample(s)) are taken from the record's other" in text
+
+    # No limit, so no question: the press cannot be stopped by a dialog.
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *args: pytest.fail("the fill asks nothing any more")),
+    )
+    view.fill_button.click()
+
+    assert view.preview_model.rowCount() == len(grid)  # the whole two-year 4 h grid
+    assert view.series.has_errors is False
+    assert view._fill_gaps is True
+    status = view.status_label.text()
+    assert "1 interpolated by spline" in status
+    assert "12 taken from the record's other years" in status
+    assert view._default_save_path().name == "two_years_filled.csv"
+    window.close()
+
+
+def test_a_record_shorter_than_a_year_still_gets_its_outage_filled(qapp, tmp_path):
+    """An outage has nothing above it to raise: the fill bridges it and says how."""
+    csv = _record_csv(tmp_path, "long_outage.csv", [0, 1, 817])
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    (gap,) = find_gaps(view.series)
+    assert gap.hours == 815.0  # 816 h between the neighbours, one of them observed
+    assert gap.is_wide is True
+
+    view.fill_button.click()
+
+    assert view.preview_model.rowCount() == 818  # the whole 0-817 h span, hourly
+    assert view.series.has_errors is False
+    assert "815 bridged by a line" in view.status_label.text()
+    window.close()
+
+
+def test_not_now_keeps_the_gaps_and_says_so(qapp, tmp_path):
+    """*Not now* only puts the strip away: the record is as measured."""
+    window = MainWindow()
+    view = _load_gapped(window, tmp_path)
+
+    view.dismiss_button.click()
+
+    assert view.proposal.isHidden() is True
+    assert view._proposal_kind == ""
+    assert view.status_label.text() == (
+        "The gaps are kept: the record stays an error until they are filled "
+        "with *Fill gaps*."
+    )
+    assert view.preview_model.rowCount() == 8
+    assert view.series.has_errors is True
+    assert view._fill_gaps is False
+    window.close()
+
+
+def test_filling_the_gaps_shows_the_interpolated_record_and_takes_it_back(
+    qapp, tmp_path
+):
+    """The button switches the record, and the analysis tabs follow it."""
+    window = MainWindow()
+    view = _load_gapped(window, tmp_path)  # two of the ten hours missing
+
+    view.fill_button.click()  # one press: no limit to set first
+
+    # The record's own interval, stretched over the same span: the two missing
+    # samples are back and the gap is no longer an error.
+    assert view.preview_model.rowCount() == 10
+    assert view.series.has_errors is False
+    assert view._fill_gaps is True
+    assert view.fill_button.text() == "Undo gap filling"
+    # Interpolated, not measured: a warning says so, and the value is the spline's.
+    assert any(
+        "interpolated by cubic spline" in issue.message for issue in view.series.issues
+    )
+    np.testing.assert_allclose(view.series.hs[[3, 4]], [1.3, 1.4])
+    np.testing.assert_allclose(view.series.hs[5], 1.5)  # measured, untouched
+    status = view.status_label.text()
+    assert "Loaded 10 samples with warnings (step 1 h)" in status
+    assert (
+        "Filled 1 gap(s): 2 sample(s) on the record's own 1 h grid - 2 interpolated "
+        "by spline."
+    ) in status
+    # Both analysis tabs analyse the filled record, and the save name says so.
+    assert window.exceedance_view.series is view.series
+    assert window.hstp_view.series is view.series
+    assert view._default_save_path().name == "gapped_filled.csv"
+
+    view.fill_button.click()
+
+    # Back to the measured record: the gap is an error again, and the plain name.
+    assert view.preview_model.rowCount() == 8
+    assert view.series.has_errors is True
+    assert view._fill_gaps is False
+    assert view.fill_button.text() == "Fill gaps"
+    assert view._default_save_path().name == "gapped_rd.csv"
+    window.close()
+
+
+def _record_csv(path, name, hours):
+    """Record with one sample per entry of ``hours`` (hours since 2020-01-01).
+
+    The interval is whatever the entries imply, so a coarse (3 h) record and an
+    outage of hundreds of hours come from the same helper.
+    """
+    csv = path / name
+    pd.DataFrame(
+        {
+            "timestamp": pd.Timestamp("2020-01-01") + pd.to_timedelta(hours, unit="h"),
+            "Hs": [1.0 + 0.1 * hour for hour in hours],
+            "Tp": [6.0 + 0.1 * hour for hour in hours],
+        }
+    ).to_csv(csv, index=False)
+    return csv
+
+
+def test_filling_a_coarse_record_is_followed_by_the_hourly_offer(qapp, tmp_path):
+    """The gaps come first, and the record made resampleable is offered the grid."""
+    # A 3-hourly record with one sample missing: filling it leaves it 3-hourly.
+    csv = _record_csv(tmp_path, "coarse.csv", [0, 3, 6, 9, 15, 18, 21])
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    # The gaps are what stops everything else, so that is what the strip says first.
+    assert view._proposal_kind == "gaps"
+    assert view.proposal.isHidden() is False
+
+    view.fill_button.click()
+
+    assert view.preview_model.rowCount() == 8  # 0-21 h every 3 h
+    assert view.series.has_errors is False
+    # The filled record is still coarser than the model's timestep, so the strip
+    # now offers the hourly grid in its place.
+    assert view._proposal_kind == "grid"
+    assert view.proposal.isHidden() is False
+    text = view.proposal_label.text()
+    assert "count as 2 steps" in text
+    assert "Resample the record to a 1 h grid by cubic spline?" in text
+    window.close()
+
+
+def test_a_record_without_gaps_has_nothing_to_fill(qapp, tmp_path):
+    """No hole, no button, and pressing it anyway explains itself."""
+    csv = _record_csv(tmp_path, "regular.csv", [0, 1, 2, 3])
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.series.has_errors is False
+    assert view.proposal.isHidden() is True  # no strip on a sound record
+    assert view._proposal_kind == ""
+    assert view.fill_button.isEnabled() is False
+    # A greyed button carries its reason in the tooltip, ahead of what it would do.
+    assert view.fill_button.toolTip() == (
+        "This record has no gaps to fill: its samples are already one interval "
+        "apart.\n\n" + view.FILL_HINT
+    )
+
+    view._on_fill_clicked()  # what a disabled button cannot deliver
+
+    assert view.status_label.text() == (
+        "This record has no gaps to fill: its samples are already one interval apart."
+    )
+    assert view.preview_model.rowCount() == 4
+    assert view._fill_gaps is False
+    window.close()
+
+
+def test_a_record_off_the_grid_says_why_it_cannot_be_filled(qapp, tmp_path):
+    """Samples that carry minutes: no grid to fill on, and the tab says so.
+
+    This is the shape the NOAA hindcast had before the merge tool stamped its
+    hours: an hour with a second row at ``:30``, so a 30 min step sits beside the
+    1 h ones. *Fill gaps* greys out - and the refusal names the axis instead of
+    pretending the record has no gaps (it has one, 04:00 - 07:00).
+    """
+    csv = tmp_path / "off_grid.csv"
+    pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(
+                [
+                    "2020-01-01 00:00",
+                    "2020-01-01 01:00",
+                    "2020-01-01 02:00",
+                    "2020-01-01 02:30",
+                    "2020-01-01 03:00",
+                    "2020-01-01 04:00",
+                    "2020-01-01 07:00",
+                ]
+            ),
+            "Hs": np.arange(7.0),
+        }
+    ).to_csv(csv, index=False)
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.series.has_errors is True
+    assert view.fill_button.isEnabled() is False
+    assert view.proposal.isHidden() is True  # nothing the tab could offer to act on
+    reason = (
+        "The samples are not evenly spaced: 2 of the 6 step(s) are not a whole "
+        "number of the record's 1 h interval (the shortest is 30 min), so filling "
+        "the gaps would have to move the samples."
+    )
+    assert view.fill_button.toolTip() == f"{reason}\n\n{view.FILL_HINT}"
+
+    view._on_fill_clicked()
+
+    assert view.status_label.text() == reason
+    assert view.preview_model.rowCount() == 7
+    assert view._fill_gaps is False
+    window.close()
+
+
+def test_row_deletion_is_refused_while_the_fill_is_shown(qapp, tmp_path):
+    """An interpolated sample is not a sample of the file, so it cannot be dropped."""
+    window = MainWindow()
+    view = _load_gapped(window, tmp_path)
+    view.fill_button.click()  # the two missing samples of the fixture come back
+
+    view.preview.selectRow(1)
+    view._delete_selected_rows()
+
+    assert view.status_label.text() == (
+        "The filled gaps are interpolated: press *Undo gap filling* to delete "
+        "samples of the file itself."
+    )
+    assert view.preview_model.rowCount() == 10
+    assert not view._excluded_rows
+
+    # Undo the fill and the very same deletion goes through.
+    view.fill_button.click()
+    view.preview.selectRow(0)
+    view._delete_selected_rows()
+
+    assert view.preview_model.rowCount() == 7  # 8 measured samples, one dropped
+    assert "1 row(s) deleted" in view.status_label.text()
+    window.close()
+
+
+# -- the *Edit* frame and *Remove Negatives* --------------------------------
+def _negatives_csv(
+    path,
+    hs_rows=(2,),
+    wind_rows=(),
+    name="negatives.csv",
+    freq="h",
+    count=6,
+):
+    """Record of ``count`` samples ``freq`` apart, the named rows negative."""
+    hs = [1.0 + 0.1 * row for row in range(count)]
+    wind = [5.0 + 0.1 * row for row in range(count)]
+    for row in hs_rows:
+        hs[row] = -0.1
+    for row in wind_rows:
+        wind[row] = -1.0
+    csv = path / name
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=count, freq=freq),
+            "Hs": hs,
+            "Windspeed": wind,
+        }
+    ).to_csv(csv, index=False)
+    return csv
+
+
+def test_the_edit_frame_stands_beside_the_column_mapping(qapp):
+    """The *Edit* buttons are a column beside the mapping, not a row above it."""
+    window = MainWindow()
+    window.show()  # shown so the layouts have real geometries
+    qapp.processEvents()
+    view = window.import_view
+    mapping = view.mapping_group.geometry()
+    edits = view.edit_group.geometry()
+
+    # Side by side on one row: the mapping keeps the width (a form against a column
+    # of three buttons) and the edit frame stands at its right, sharing its height.
+    assert edits.left() >= mapping.right()
+    assert edits.top() == mapping.top()
+    assert edits.bottom() == mapping.bottom()
+    assert mapping.width() > edits.width()
+
+    # Stacked top down: one button under the next, all at the same x.
+    buttons = [
+        view.fill_button,
+        view.resample_button,
+        view.remove_negatives_button,
+    ]
+    tops = [button.geometry().top() for button in buttons]
+    assert tops == sorted(tops)
+    assert len(set(tops)) == len(buttons)
+    assert len({button.geometry().left() for button in buttons}) == 1
+    window.close()
+    window.deleteLater()
+    qapp.processEvents()
+
+
+def test_the_import_edits_sit_in_one_frame_named_edit(qapp, tmp_path):
+    """*Fill gaps*, *Resample to 1 h* and *Remove Negatives* share the *Edit* frame."""
+    window = MainWindow()
+    view = window.import_view
+    frame = view.fill_button.parent()
+    assert isinstance(frame, QGroupBox)
+    assert frame is view.edit_group
+    assert frame.title() == "Edit"
+    # One frame, three buttons, in the order a record is prepared in.
+    assert [button.text() for button in frame.findChildren(QPushButton)] == [
+        "Fill gaps",
+        "Resample to 1 h",
+        "Remove Negatives",
+    ]
+    assert view.remove_negatives_button.toolTip() == view.REMOVE_NEGATIVES_HINT
+    assert view.remove_negatives_button.isEnabled() is False  # nothing loaded yet
+
+    csv = _negatives_csv(tmp_path, hs_rows=(2,), wind_rows=(4,))
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.remove_negatives_button.isEnabled() is True
+    assert view.remove_negatives_button.toolTip() == view.REMOVE_NEGATIVES_HINT
+    window.close()
+
+
+def test_remove_negatives_deletes_every_row_that_holds_one(qapp, tmp_path):
+    """One press drops each row with a value below zero, in memory only."""
+    csv = _negatives_csv(tmp_path, hs_rows=(1, 4), wind_rows=(2,))
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.preview_model.rowCount() == 6
+    assert view.series.negative_mask().tolist() == [
+        False,
+        True,
+        True,
+        False,
+        True,
+        False,
+    ]
+
+    view.remove_negatives_button.click()
+
+    assert view.preview_model.rowCount() == 3
+    assert "3 row(s) deleted" in view.status_label.text()
+    assert not view.series.negative_mask().any()
+    assert not any("negative" in issue.message for issue in view.series.issues)
+    # The file on disk is untouched: only the preview was edited.
+    assert len(pd.read_csv(csv)) == 6
+
+    # A second press finds nothing below zero and says so.
+    view.remove_negatives_button.click()
+
+    assert view.status_label.text() == (
+        "No sample holds a negative value: nothing was deleted."
+    )
+    assert view.preview_model.rowCount() == 3
+
+    # A context-menu restore is the way back, like any other deletion.
+    view._restore_deleted_rows()
+    assert view.preview_model.rowCount() == 6
+    window.close()
+
+
+def test_remove_negatives_needs_the_measured_record(qapp, tmp_path):
+    """An interpolated hour is not a sample of the file, so it cannot be dropped."""
+    csv = _negatives_csv(tmp_path, hs_rows=(2,), name="coarse.csv", freq="3h")
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    view.resample_button.click()  # a 3 h record is offered the model's 1 h grid
+    assert view._hourly is True
+    assert view.remove_negatives_button.isEnabled() is False
+    assert view.remove_negatives_button.toolTip() == (
+        "The 1 h grid is interpolated: press *Use original record* to delete "
+        "samples of the file itself.\n\n" + view.REMOVE_NEGATIVES_HINT
+    )
+
+    view._on_remove_negatives_clicked()  # what a disabled button cannot deliver
+
+    assert view.status_label.text().startswith("The 1 h grid is interpolated")
+    assert not view._excluded_rows
+
+    # Back to the measured samples, and the very same press goes through.
+    view.resample_button.click()
+    assert view._hourly is False
+    assert view.remove_negatives_button.isEnabled() is True
+    view.remove_negatives_button.click()
+
+    assert view.preview_model.rowCount() == 5
+    assert "1 row(s) deleted" in view.status_label.text()
+    window.close()
+
+
+def test_an_all_negative_record_keeps_one_sample(qapp, tmp_path):
+    """Deleting every row would leave no record at all, so nothing is deleted."""
+    csv = _negatives_csv(
+        tmp_path, hs_rows=(0, 1, 2), name="all_negative.csv", count=3
+    )
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    view.remove_negatives_button.click()
+
+    assert view.status_label.text() == (
+        "Every row holds a negative value - at least one sample must remain, so "
+        "nothing was deleted."
+    )
+    assert view.preview_model.rowCount() == 3
+    assert not view._excluded_rows
+    window.close()

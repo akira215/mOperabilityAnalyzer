@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Marine Operability Analysis
+GenericName=Metocean downtime analysis
+Comment=Operability and exceedance analysis of metocean time series
+# A launcher named `marine-operability` must be on PATH (a console script, a
+# symlink to it, or a small shell script) - see res/icons/README.md.
+Exec=marine-operability
+Icon=marine-operability
+Terminal=false
+Categories=Science;Engineering;
+Keywords=metocean;waves;operability;downtime;Markov;
+StartupNotify=true
+# Must match APP_ID in gui/app/resources.py, which is what Qt reports as the
+# window class, so the task bar associates the window with this entry.
+StartupWMClass=marine-operability

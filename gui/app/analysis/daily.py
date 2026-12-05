@@ -1,0 +1,280 @@
+"""Daily curves of the downtime tab's diagnostics: one value per day, six percentiles.
+
+The monthly diagnostics of the downtime tab say what a month looks like on
+average. This module answers the finer question those numbers raise - *what does
+a single day look like, and how much does it differ from year to year?* - for the
+three quantities the tab reports, and always as the P25, P50, P60, P70, P80 and
+P90 of the values one day collected:
+
+* **Downtime (h)** is the model's own answer, so it comes from the runs of the
+  tab's sweep (:func:`sweep_grid`): the run of one hour is picked out of every
+  day of the year, and a day's percentiles are those of its simulated years. A
+  censored year is ``NaN`` and is left out, exactly as the table leaves it out.
+* **Window waiting (h)** and **Workability (%)** are the record's own answer
+  (:func:`record_grid`): for every calendar day the hindcast holds, the mean
+  number of hours the operation had to wait for a workable window, or the share
+  of that day's samples on which it could work, and a day's percentiles are
+  those of the years of the record. They are the daily form of the monthly
+  diagnostics' two columns, measured on the hindcast rather than on a simulated
+  year, because the model reports no daily resolution.
+
+Both grids are ``(day, year)`` arrays: one row per day of the model's year - the
+365 the core simulates, so 29 February is left out - and one column per year that
+supplied a value, ``NaN`` where a year supplied nothing. Keeping the years apart
+is the whole point: a percentile of a day needs more than one number, and
+averaging a day over the years first would leave the six curves on top of each
+other.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from .linked import MONTH_LENGTHS, MONTH_NAMES
+
+#: The percentiles the daily graph draws, in the order it lists them.
+DAILY_PERCENTILES: tuple[float, ...] = (25.0, 50.0, 60.0, 70.0, 80.0, 90.0)
+
+#: What the graph can describe: the model's downtime, or the record's own two
+#: diagnostics - the same two the monthly frame below the table reports.
+DOWNTIME_METRIC = "Downtime (h)"
+WAITING_METRIC = "Window waiting (h)"
+WORKABILITY_METRIC = "Workability (%)"
+
+#: The metrics in the order the graph offers them, each with its unit.
+METRICS: tuple[str, ...] = (DOWNTIME_METRIC, WAITING_METRIC, WORKABILITY_METRIC)
+UNITS: dict[str, str] = {
+    DOWNTIME_METRIC: "h",
+    WAITING_METRIC: "h",
+    WORKABILITY_METRIC: "%",
+}
+
+#: The two metrics measured on the hindcast; the third one needs a run.
+RECORD_METRICS: tuple[str, ...] = (WAITING_METRIC, WORKABILITY_METRIC)
+
+#: The scope that covers every task at once, ahead of the tasks in the picker.
+PROJECT_LABEL = "Full project"
+
+#: Days of the model's year: the 365 the core simulates (no 29 February).
+DAY_COUNT = 365
+
+#: Day of the year (1 = 1 January) of the first day of each month.
+MONTH_FIRST_DAYS: tuple[int, ...] = tuple(
+    1 + sum(MONTH_LENGTHS[:number]) for number in range(len(MONTH_LENGTHS))
+)
+
+#: Day of the year (1 = 1 January) of the last day of each month.
+MONTH_LAST_DAYS: tuple[int, ...] = tuple(
+    sum(MONTH_LENGTHS[: number + 1]) for number in range(len(MONTH_LENGTHS))
+)
+
+
+def percentile_label(level: float) -> str:
+    """``50.0`` -> ``"P50"``: a percentile the way the tab's summary names it."""
+    return f"P{level:g}"
+
+
+def month_ticks() -> tuple[tuple[str, int], ...]:
+    """``(("January", 31), ("February", 59), ...)``: each month and its last day.
+
+    What the daily graph's x axis is built from: one band per month, so the axis
+    names the twelve months instead of printing 365 day numbers, and the grid
+    line between two bands is where a month ends.
+    """
+    return tuple(zip(MONTH_NAMES, MONTH_LAST_DAYS))
+
+
+def day_number(month: int, day: int) -> int:
+    """The day of the model's year (1 ... 365) of a ``(month, day)``.
+
+    ``0`` for 29 February: the core simulates a non-leap year, so that day has no
+    answer and no place on the axis.
+    """
+    month, day = int(month), int(day)
+    if not 1 <= month <= len(MONTH_LENGTHS):
+        raise ValueError(f"month must be 1 ... 12, got {month}")
+    if month == 2 and day == 29:
+        return 0
+    if not 1 <= day <= MONTH_LENGTHS[month - 1]:
+        raise ValueError(
+            f"day must be 1 ... {MONTH_LENGTHS[month - 1]} for month {month}, "
+            f"got {day}"
+        )
+    return MONTH_FIRST_DAYS[month - 1] + day - 1
+
+
+def calendar_days(timestamps) -> np.ndarray:
+    """The day of the model's year (1 ... 365) of each timestamp, ``0`` on 29 February.
+
+    The hindcast can span several years, and 29 February is dropped rather than
+    folded into 28 February: the model's year has no leap day, so the percentile
+    of a day must not mix the two.
+    """
+    stamps = pd.DatetimeIndex(timestamps)
+    months = np.asarray(stamps.month, dtype=np.int64)
+    days = np.asarray(stamps.day, dtype=np.int64)
+    first_days = np.asarray(MONTH_FIRST_DAYS, dtype=np.int64)
+    numbers = first_days[months - 1] + days - 1
+    return np.where((months == 2) & (days == 29), 0, numbers)
+
+
+def calendar_year_codes(timestamps, keep=None) -> tuple[np.ndarray, int]:
+    """``(code per sample, number of years)``: which year of the record a sample is in.
+
+    ``keep`` selects the samples to code (a boolean per timestamp). The codes
+    count the distinct calendar years in order - 0 for the oldest - so the grid's
+    columns are the years the record actually holds, and a year the file never
+    covered takes no column.
+    """
+    years = np.asarray(pd.DatetimeIndex(timestamps).year, dtype=np.int64)
+    if keep is not None:
+        years = years[np.asarray(keep, dtype=bool)]
+    if years.size == 0:
+        return np.zeros(0, dtype=np.int64), 0
+    distinct = np.unique(years)
+    return np.searchsorted(distinct, years), int(distinct.size)
+
+
+def waiting_steps(workable) -> np.ndarray:
+    """Steps since the operation last could work, ``0`` on a step where it can.
+
+    The same quantity the model accumulates while it walks an operation (the
+    ``waiting`` of the core's loop) and the monthly diagnostics average: a run of
+    unworkable steps counts 1, 2, 3, ... and a workable step puts it back to 0. A
+    record that starts unworkable counts from the first sample, as the model does.
+    """
+    mask = np.asarray(workable, dtype=bool)
+    index = np.arange(mask.size, dtype=np.int64)
+    last = np.maximum.accumulate(np.where(mask, index, -1))
+    return np.where(mask, 0, index - last)
+
+
+def record_grid(
+    workable, timestamps, metric: str, step_hours: float = 1.0
+) -> np.ndarray:
+    """The record's own ``(day, year)`` grid of ``metric``: one value per day and year.
+
+    ``workable`` is one boolean per sample - a task's own mask, or the mask of
+    every task at once for the whole project - and ``timestamps`` the record it
+    belongs to. The workability of a day is the share of its samples that could
+    work, in percent; its waiting time is the mean of :func:`waiting_steps` over
+    those samples, in hours (``step_hours`` is the length of one sample). The two
+    sums are one flat ``np.bincount`` over ``day * years + year``, so a 20-year
+    hourly record costs a single pass. A day a year did not cover stays ``NaN``.
+    """
+    mask = np.asarray(workable, dtype=bool)
+    if metric not in RECORD_METRICS:
+        raise ValueError(f"metric must be one of {RECORD_METRICS}, got {metric!r}")
+    if mask.size != len(timestamps):
+        raise ValueError(
+            f"workable has {mask.size} sample(s) but the record has {len(timestamps)}"
+        )
+    days = calendar_days(timestamps)
+    keep = days > 0  # 29 February: the model's year has no such day
+    codes, n_years = calendar_year_codes(timestamps, keep)
+    if n_years == 0:
+        return np.full((DAY_COUNT, 0), np.nan)
+    if metric == WORKABILITY_METRIC:
+        values = mask[keep].astype(float) * 100.0
+    else:
+        values = waiting_steps(mask)[keep].astype(float) * float(step_hours)
+    slot = (days[keep] - 1) * n_years + codes
+    size = DAY_COUNT * n_years
+    sums = np.bincount(slot, weights=values, minlength=size)
+    counts = np.bincount(slot, minlength=size)
+    grid = np.full(size, np.nan)
+    np.divide(sums, counts, out=grid, where=counts > 0)
+    return grid.reshape(DAY_COUNT, n_years)
+
+
+def sweep_grid(runs, hour: int, samples) -> np.ndarray:
+    """The ``(day, year)`` grid of the sweep's runs of ``hour``: one column per year.
+
+    ``runs`` maps ``(month, day, hour)`` to one run of the tab's sweep and
+    ``samples`` turns a run into the array to describe (one value per simulated
+    year, ``NaN`` for a censored one) - which curve to take is the caller's
+    choice, so the same helper describes the total downtime, the project's
+    duration and a task's own downtime. A day the sweep did not compute (a
+    cancelled sweep) stays ``NaN``, and a run shorter than the widest one is
+    padded with ``NaN``.
+    """
+    hour = int(hour)
+    rows = [
+        (int(month), int(day), np.asarray(samples(result), dtype=float).ravel())
+        for (month, day, run_hour), result in runs.items()
+        if int(run_hour) == hour
+    ]
+    width = max((row.size for _month, _day, row in rows), default=0)
+    grid = np.full((DAY_COUNT, width), np.nan)
+    for month, day, row in rows:
+        grid[day_number(month, day) - 1, : row.size] = row
+    return grid
+
+
+@dataclass(frozen=True)
+class DailyCurves:
+    """Six percentile curves of one metric, one point per day of the year."""
+
+    metric: str
+    label: str
+    levels: tuple[float, ...]
+    values: np.ndarray  # (365, len(levels)): NaN where no day had a value
+    source: str  # one phrase: where the numbers come from, for the window's hint
+
+    @property
+    def unit(self) -> str:
+        """``"h"`` or ``"%"``: the unit of the metric."""
+        return UNITS.get(self.metric, "")
+
+    @property
+    def days(self) -> np.ndarray:
+        """The x axis: day 1 ... 365 of the model's year."""
+        return np.arange(1, DAY_COUNT + 1, dtype=float)
+
+    def curve(self, level: float) -> np.ndarray:
+        """The values of one percentile, in the order of the days."""
+        return np.asarray(self.values[:, self.levels.index(float(level))], dtype=float)
+
+    def maximum(self) -> float:
+        """The largest finite value of any curve (``0`` when there is none)."""
+        finite = np.asarray(self.values, dtype=float)
+        finite = finite[np.isfinite(finite)]
+        return float(finite.max()) if finite.size else 0.0
+
+
+def daily_curves(
+    metric: str,
+    label: str,
+    grid: np.ndarray,
+    source: str,
+    levels: tuple[float, ...] = DAILY_PERCENTILES,
+) -> DailyCurves:
+    """Turn a ``(day, year)`` grid into the percentile curves of every day.
+
+    The percentiles are taken across a day's years and linearly interpolated
+    between two of them when a level falls in between; a day no year covered
+    stays ``NaN`` (it is left out of the drawing rather than drawn as a zero),
+    and a day only one year covered has all six curves on that single value - the
+    honest answer for a one-year record.
+    """
+    grid = np.asarray(grid, dtype=float)
+    if grid.ndim != 2:
+        raise ValueError(f"grid must be (day, year), got shape {grid.shape}")
+    if grid.shape[0] != DAY_COUNT:
+        raise ValueError(f"grid must hold {DAY_COUNT} days, got {grid.shape[0]}")
+    levels = tuple(float(level) for level in levels)
+    values = np.full((DAY_COUNT, len(levels)), np.nan)
+    for day in range(DAY_COUNT):
+        row = grid[day]
+        row = row[np.isfinite(row)]
+        if row.size:
+            values[day] = np.percentile(row, levels)
+    return DailyCurves(
+        metric=metric,
+        label=label,
+        levels=levels,
+        values=values,
+        source=source,
+    )

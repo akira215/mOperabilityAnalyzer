@@ -1,0 +1,236 @@
+"""Tests of the daily curves of the downtime tab's graph.
+
+The module under test answers one question - *what does a single day look like,
+and how much does it differ from year to year?* - with two grids and one
+percentile pass:
+
+* a ``(day, year)`` grid, one row per day of the model's 365-day year (so 29
+  February has no row), one column per year that supplied a value, and ``NaN``
+  where a year supplied nothing;
+* six percentiles taken across a day's years, so the spread of one day is visible
+  as a band instead of being averaged away.
+
+Every test below uses a record small enough to count by hand.
+"""
+import numpy as np
+import pandas as pd
+import pytest
+
+from app.analysis.daily import (
+    DAILY_PERCENTILES,
+    DAY_COUNT,
+    DOWNTIME_METRIC,
+    METRICS,
+    MONTH_FIRST_DAYS,
+    MONTH_LAST_DAYS,
+    PROJECT_LABEL,
+    RECORD_METRICS,
+    UNITS,
+    WAITING_METRIC,
+    WORKABILITY_METRIC,
+    calendar_days,
+    calendar_year_codes,
+    daily_curves,
+    day_number,
+    month_ticks,
+    percentile_label,
+    record_grid,
+    sweep_grid,
+    waiting_steps,
+)
+from app.analysis.linked import MONTH_NAMES
+
+
+def _two_year_record() -> tuple[pd.DatetimeIndex, np.ndarray]:
+    """Three daily samples in January 2020 and the same three in January 2021.
+
+    2020 works on its 1st of January, 2021 on its 2nd: no two days of the grid
+    hold the same pair of values, so a mistake in the day or in the year column
+    shows up as a wrong number rather than as a plausible one.
+    """
+    stamps = pd.date_range("2020-01-01", periods=3, freq="D").append(
+        pd.date_range("2021-01-01", periods=3, freq="D")
+    )
+    mask = np.array([True, False, False, False, True, False])
+    return stamps, mask
+
+
+# -- the constants the graph is built from ----------------------------------
+def test_the_six_percentiles_are_the_ones_the_summary_names():
+    """P25 to P90, low to high: the order of the legend and of the colours."""
+    assert DAILY_PERCENTILES == (25.0, 50.0, 60.0, 70.0, 80.0, 90.0)
+    assert [percentile_label(level) for level in DAILY_PERCENTILES] == [
+        "P25",
+        "P50",
+        "P60",
+        "P70",
+        "P80",
+        "P90",
+    ]
+    # The three metrics each carry their unit, and two of them need the record.
+    assert METRICS == (DOWNTIME_METRIC, WAITING_METRIC, WORKABILITY_METRIC)
+    assert [UNITS[metric] for metric in METRICS] == ["h", "h", "%"]
+    assert set(RECORD_METRICS) == {WAITING_METRIC, WORKABILITY_METRIC}
+    assert DOWNTIME_METRIC not in RECORD_METRICS
+    # The scope ahead of the tasks names the whole sequence.
+    assert PROJECT_LABEL == "Full project"
+
+
+def test_the_month_bands_end_on_the_last_day_of_each_month():
+    """The x axis names twelve bands whose ends are 31, 59, 90 ... 365."""
+    ticks = month_ticks()
+    assert len(ticks) == 12
+    assert [name for name, _last in ticks] == list(MONTH_NAMES)
+    assert [last for _name, last in ticks] == list(MONTH_LAST_DAYS)
+    assert ticks[-1] == ("December", DAY_COUNT)
+    # A band ends where the next one starts, and the first one starts on day 1.
+    for last, following in zip(MONTH_LAST_DAYS[:-1], MONTH_FIRST_DAYS[1:]):
+        assert last + 1 == following
+
+
+# -- the calendar -----------------------------------------------------------
+def test_day_number_counts_the_days_of_a_non_leap_year():
+    assert DAY_COUNT == 365
+    assert day_number(1, 1) == 1
+    assert day_number(1, 31) == 31
+    assert day_number(3, 1) == 60  # February has 28 days in the model's year
+    assert day_number(12, 31) == DAY_COUNT
+    # 29 February has no place on the axis: the core simulates a non-leap year.
+    assert day_number(2, 29) == 0
+    with pytest.raises(ValueError):
+        day_number(0, 1)
+    with pytest.raises(ValueError):
+        day_number(13, 1)
+    with pytest.raises(ValueError):
+        day_number(4, 31)
+
+
+def test_calendar_days_drops_29_february_rather_than_folding_it_in():
+    stamps = pd.DatetimeIndex(
+        ["2020-02-28 00:00", "2020-02-29 00:00", "2020-03-01 00:00", "2021-12-31 00:00"]
+    )
+    assert list(calendar_days(stamps)) == [59, 0, 60, DAY_COUNT]
+
+
+def test_calendar_year_codes_number_the_years_the_record_holds():
+    stamps = pd.DatetimeIndex(
+        ["2019-06-01", "2019-07-01", "2021-06-01", "2023-06-01", "2023-07-01"]
+    )
+    codes, count = calendar_year_codes(stamps)
+    assert count == 3  # 2019, 2021 and 2023 - 2020 and 2022 take no column
+    assert list(codes) == [0, 0, 1, 2, 2]
+    # A selection keeps only the samples it names, and numbers their own years.
+    kept, kept_count = calendar_year_codes(stamps, np.array([1, 0, 1, 0, 0], bool))
+    assert kept_count == 2
+    assert list(kept) == [0, 1]
+
+
+# -- the two grids ----------------------------------------------------------
+def test_waiting_steps_count_the_run_of_unworkable_steps():
+    """1, 2, 3 ... since the operation last could work, and 0 where it can."""
+    assert list(waiting_steps([False, True, False, False, True])) == [1, 0, 1, 2, 0]
+    assert list(waiting_steps([True, True])) == [0, 0]
+
+
+def test_record_grid_keeps_a_column_per_year_of_the_record():
+    """Each sample lands on its own day and its own year, and nothing is averaged."""
+    stamps, mask = _two_year_record()
+    grid = record_grid(mask, stamps, WORKABILITY_METRIC)
+    assert grid.shape == (DAY_COUNT, 2)  # 2020 and 2021
+    # 2020 works on 1 January only, 2021 on 2 January only: the two years keep
+    # their own answer, which is what a percentile of the day needs.
+    assert grid[0, 0] == pytest.approx(100.0)
+    assert grid[0, 1] == pytest.approx(0.0)
+    assert grid[1, 0] == pytest.approx(0.0)
+    assert grid[1, 1] == pytest.approx(100.0)
+    assert grid[2, 0] == pytest.approx(0.0)
+    assert grid[2, 1] == pytest.approx(0.0)
+    # A day neither year covered stays empty instead of becoming a zero.
+    assert np.isnan(grid[3:]).all()
+    # A one-year record has one column per day it covers, and nothing else.
+    first_year = record_grid(mask[:3], stamps[:3], WORKABILITY_METRIC)
+    assert first_year.shape == (DAY_COUNT, 1)
+
+
+def test_record_grid_turns_a_days_steps_into_hours():
+    """The waiting time of a day is the mean of its steps, counted in hours."""
+    stamps = pd.date_range("2020-01-01", periods=3, freq="D")
+    mask = np.array([True, False, False])  # a wait that starts on 2 January
+    waiting = record_grid(mask, stamps, WAITING_METRIC)
+    assert waiting[0, 0] == pytest.approx(0.0)
+    assert waiting[1, 0] == pytest.approx(1.0)
+    assert waiting[2, 0] == pytest.approx(2.0)
+    # A 30-minute record counts its steps in half hours.
+    half = record_grid(mask, stamps, WAITING_METRIC, step_hours=0.5)
+    assert half[2, 0] == pytest.approx(1.0)
+
+
+def test_record_grid_refuses_a_metric_of_the_model():
+    stamps, mask = _two_year_record()
+    with pytest.raises(ValueError):
+        record_grid(mask, stamps, DOWNTIME_METRIC)
+    with pytest.raises(ValueError):
+        record_grid(mask[:-1], stamps, WORKABILITY_METRIC)  # one mask per sample
+
+
+def test_sweep_grid_picks_one_hour_and_keeps_the_years_apart():
+    """The runs of another hour are another graph, so they are left out."""
+    runs = {
+        (1, 1, 0): np.array([1.0, 2.0]),
+        (1, 1, 12): np.array([9.0, 9.0]),
+        (2, 1, 0): np.array([np.nan, 4.0]),  # a censored year stays censored
+        (12, 31, 0): np.array([3.0]),
+    }
+    grid = sweep_grid(runs, 0, lambda result: result)
+    assert grid.shape == (DAY_COUNT, 2)
+    assert list(grid[0]) == [1.0, 2.0]  # 1 January, at 00:00
+    assert np.isnan(grid[31, 0]) and grid[31, 1] == pytest.approx(4.0)  # 1 February
+    assert grid[364, 0] == pytest.approx(3.0)  # 31 December
+    assert np.isnan(grid[364, 1])  # the shorter run is padded, not stretched
+    assert np.isnan(grid[1:31]).all()
+
+    noon = sweep_grid(runs, 12, lambda result: result)
+    assert list(noon[0]) == [9.0, 9.0]
+    assert np.isnan(noon[1:]).all()
+
+
+def test_sweep_grid_of_no_run_is_an_empty_grid():
+    """A cancelled sweep draws nothing rather than a year of zeros."""
+    grid = sweep_grid({}, 0, lambda result: result)
+    assert grid.shape == (DAY_COUNT, 0)
+
+
+# -- the curves -------------------------------------------------------------
+def test_daily_curves_are_the_percentiles_of_each_days_years():
+    grid = np.full((DAY_COUNT, 2), np.nan)
+    grid[0] = [1.0, 3.0]
+    curves = daily_curves(DOWNTIME_METRIC, "Full project", grid, "the test record")
+    assert curves.metric == DOWNTIME_METRIC
+    assert curves.label == "Full project"
+    assert curves.source == "the test record"
+    assert curves.levels == DAILY_PERCENTILES
+    assert curves.unit == "h"
+    assert list(curves.days) == list(np.arange(1.0, DAY_COUNT + 1.0))
+    expected = np.percentile([1.0, 3.0], DAILY_PERCENTILES)
+    np.testing.assert_allclose(curves.values[0], expected)
+    assert curves.curve(50.0)[0] == pytest.approx(2.0)
+    assert curves.maximum() == pytest.approx(2.8)
+    # A day no year covered is left out of every curve, not drawn as a zero.
+    assert np.isnan(curves.values[1:]).all()
+
+
+def test_daily_curves_of_one_year_put_every_percentile_on_that_year():
+    grid = np.full((DAY_COUNT, 1), np.nan)
+    grid[0] = 5.0
+    curves = daily_curves(WORKABILITY_METRIC, "Export cable", grid, "the record")
+    assert curves.unit == "%"
+    # One year gives one value per day: the six curves sit on top of each other.
+    for level in DAILY_PERCENTILES:
+        assert curves.curve(level)[0] == pytest.approx(5.0)
+
+
+def test_daily_curves_refuse_a_grid_that_is_not_a_year():
+    with pytest.raises(ValueError):
+        daily_curves(DOWNTIME_METRIC, "x", np.zeros(DAY_COUNT), "y")
+    with pytest.raises(ValueError):
+        daily_curves(DOWNTIME_METRIC, "x", np.zeros((DAY_COUNT - 1, 2)), "y")

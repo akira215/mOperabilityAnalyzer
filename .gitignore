@@ -1,0 +1,14 @@
+.vscode/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+core/build/
+build/
+*.egg-info/
+testfiles/
+docs/_thesis_clean.txt
+docs/_thesis_text.txt
+memory-bank/activeContext.md
+memory-bank/progress.md
+tools/
