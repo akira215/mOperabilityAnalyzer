@@ -1,6 +1,6 @@
 name: release
 
-# Builds the self-contained bundle on all three platforms. PyInstaller cannot
+# Builds the self-contained bundle on every platform it can. PyInstaller cannot
 # cross-compile, so each job runs packaging/make_release.py on its own machine -
 # exactly what a developer runs locally. Everything lands in
 # releases/v<version>/<platform>/, and the SHA-256 of each archive is collected
@@ -9,13 +9,12 @@ name: release
 # Tag a commit to build and publish:   git tag v0.1.0 && git push origin v0.1.0
 # Or run it by hand: Actions -> release -> Run workflow.
 #
-# The macOS job is Intel-only and non-blocking. macos-13 is retired and its jobs
-# queue forever, so the label is macos-15-intel; the arm64 images (macos-14,
-# macos-15, macos-latest) are refused by this repository ("The configuration
-# 'macos-14-arm64-us-default' is not supported"), so Apple silicon runs the Intel
-# build under Rosetta. The job is also marked optional because Intel macOS
-# runners queue for a long time: a release must not be held hostage by one. A
-# later re-run adds the archive it missed, since publishing is idempotent.
+# There are two macOS legs: macos-15-intel (x86_64) and macos-latest (Apple
+# silicon, native - no Rosetta). Neither may block a release: Intel macOS runners
+# are slow to be granted, and the arm64 ones are refused outright on a plan that
+# does not include them ("The configuration 'macos-14-arm64-us-default' is not
+# supported"), which cancels the job at creation. Both are `optional`, and
+# publishing is idempotent, so a later re-run adds the archive that was missed.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -47,8 +46,11 @@ jobs:
             label: windows-x64
           - os: ubuntu-22.04
             label: linux-x64
-          - os: macos-15-intel # Intel; macos-13 is retired, arm64 is refused here
+          - os: macos-15-intel # Intel (x86_64); macos-13 is retired
             label: macos-x64
+            optional: true
+          - os: macos-latest # Apple silicon (arm64); native, refused on some plans
+            label: macos-arm64
             optional: true
     steps:
       - uses: actions/checkout@v7
