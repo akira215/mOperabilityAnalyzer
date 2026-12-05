@@ -1,6 +1,7 @@
 # Marine Operability Analysis
 
-Cross-platform modernisation of the legacy Windows-only `Downtime` Markov tool.
+Cross-platform application to anaylse Marine operations operability, given timeseries at the location of the operation.
+A sequence of operation could be described, and the application will simulate the operation through the metocean condition, using  linked Markov chains.
 
 - **Core**: portable C++17 shared library with a plain C ABI (`core/`), built with CMake.
 - **GUI**: Python 3 + PySide6 desktop app (`gui/`) that gathers metocean and activity inputs.
@@ -647,3 +648,5 @@ leaves the project open with an empty table).
 - `estimate_markov` is kept as the **NumPy reference** the C++ estimator is tested
   against; the application itself no longer calls it.
 
+## References:
+- MSc_Thesis_Jolien_Rip_-_Probabilistic_Downtime_Analysis
