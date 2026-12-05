@@ -73,6 +73,15 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake ninja || true
 
+      # One notice (not log text) says which machine and which tools are present:
+      # it is the fastest way to tell an arm64 runner from an Intel one, or a
+      # missing CMake from a broken build, when reading the run's result.
+      - name: Report the toolchain (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo "::notice::$(uname -m) / macOS $(sw_vers -productVersion) / $(python -c 'import platform, sys; print(platform.machine(), sys.version.split()[0])') / $(cmake --version 2>&1 | head -n 1)"
+
       - name: Install the Python requirements
         shell: bash
         run: |
@@ -94,11 +103,28 @@ jobs:
       # --version keeps the artifact folder, the bundle and the file-properties
       # in step with the tag. The real macOS build is the reason this job exists:
       # a .app cannot be produced from Windows or Linux.
+      #
+      # The output is tee'd to build/packaging/build.log, and a failure re-emits
+      # its tail as ::error:: annotations. Reading a step log needs repository
+      # credentials, while annotations are part of the run's public result - so a
+      # failing runner explains itself to whoever looks at the run.
       - name: Build, verify and package
         shell: bash
         env:
           QT_QPA_PLATFORM: "" # the selftest needs no screen, and neither should CI
-        run: python packaging/make_release.py --version "${{ steps.version.outputs.version }}"
+        run: |
+          log=build/packaging/build.log
+          mkdir -p "$(dirname "$log")"
+          set +e
+          python packaging/make_release.py --version "${{ steps.version.outputs.version }}" 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            while IFS= read -r line; do
+              echo "::error::$line"
+            done < <(tail -n 40 "$log")
+            exit "$status"
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
