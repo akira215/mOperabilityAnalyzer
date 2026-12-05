@@ -1,0 +1,134 @@
+name: release
+
+# Builds the self-contained bundle on all three platforms. PyInstaller cannot
+# cross-compile, so each job runs packaging/make_release.py on its own machine -
+# exactly what a developer runs locally. Everything lands in
+# releases/v<version>/<platform>/, and the SHA-256 of each archive is collected
+# in releases/v<version>/SHA256SUMS.txt.
+#
+# Tag a commit to build and publish:   git tag v0.1.0 && git push origin v0.1.0
+# Or run it by hand: Actions -> release -> Run workflow.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, e.g. 0.1.0"
+        required: true
+      publish:
+        description: "Create a GitHub release with the artifacts"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x64
+          - os: ubuntu-22.04
+            label: linux-x64
+          - os: macos-13 # Intel
+            label: macos-x64
+          - os: macos-14 # Apple silicon
+            label: macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The C++ core is built by make_release.py; the Linux runners only need the
+      # Qt libraries QtGui expects to link against while the bundle is assembled.
+      - name: Install the C++ toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build \
+            libgl1 libegl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1
+
+      - name: Install the C++ toolchain (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja || true
+
+      - name: Install the Python requirements
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r gui/requirements.txt pyinstaller
+
+      - name: Resolve the version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="${{ inputs.version }}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "building version $version"
+
+      # --version keeps the artifact folder, the bundle and the file-properties
+      # in step with the tag. The real macOS build is the reason this job exists:
+      # a .app cannot be produced from Windows or Linux.
+      - name: Build, verify and package
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: "" # the selftest needs no screen, and neither should CI
+        run: python packaging/make_release.py --version "${{ steps.version.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: releases/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish the GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: release-*
+          merge-multiple: true
+
+      # One checksum list for all platforms: the per-run additions are merged the
+      # same way make_release.py merges them inside a single checkout.
+      - name: Merge the checksums
+        shell: bash
+        run: |
+          find artifacts -name SHA256SUMS.txt -exec cat {} + | sort -k2 -u > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="${{ inputs.version }}"
+          fi
+          mapfile -t files < <(find artifacts \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
+          gh release create "v$version" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Marine Operability Analysis $version" \
+            --notes-file "releases/v$version/RELEASE_NOTES.md" \
+            "${files[@]}" SHA256SUMS.txt

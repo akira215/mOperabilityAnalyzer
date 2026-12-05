@@ -2,64 +2,68 @@
 
 ## Current Work Focus
 
-`roadmap.md` §2 (module E) is **half done: type 1 is in**. The tasks a `START_TO_START` link joins
-are one operation under the strictest limits of the group (thesis §6.4.4, type 1), walked by the
-existing linked model - no new core path. **388 tests green**; type 2 (figure 6.11) is what remains.
+**Packaging: v0.1.0 is built and verified for Windows and Linux** (`releases/v0.1.0/`).
+The app ships as a self-contained *onedir* bundle: Python, Qt, numpy, pandas, the
+C++ `markov` library and `res/` are inside it. **395 tests green.**
 
-## Last Session - module E, type 1 (parallel groups)
+## Last Session - a self-contained app
 
-- **`models/sequence.py`** - `parallel_groups()` / `parallel_group(uid)` / `parallel_peers(uid)`:
-  union-find over the start-to-start links, so a group is the **cluster** of tasks, not one link,
-  and neither the authoring order nor the direction of the links changes it.
-- **`analysis/operability.py`** - `PARALLEL_SEPARATOR` (`" + "`), `HOURS_TOLERANCE` (1e-9) and
-  `combine_limits(tasks, name=None)`: lowest `max_wind` / `max_current`, one Hs-Tp grid on the union
-  of the members' axes (`_band_bounds` / `_band_dots` give a representative per cell) with a cell
-  workable only where **every** member works over the whole of it (`_strict_cells`), one common
-  duration, mode, suspend and resume - anything else is a `ValueError` naming both tasks.
-- **`analysis/linked.py`** - `operation_groups()` / `_operation_link()` / `ChainOperation`
-  (`name`, `uids`, `activity`, `link`, `is_group`) / `chain_operations()` / `operation_names()` /
-  `_parallel_note()`; `coupled_flags` is **gone** and `unsupported_couplings(sequence, operations)`
-  works on operations, so a group can be a coupled member; `linked_inputs` loops over operations
-  (per-operation workable row, predecessor through a uid -> operation map, coupled flag from
-  `operation.link`). `unsupported_links` now **accepts** start-to-start and refuses only
-  finish-to-finish and two predecessors.
-- **`views/downtime_view.py`** - `curve_combo` / `op_combo` list the operations (`"A + B"`), the
-  reset signature is `(id(series), tuple(names))` so forming or breaking a group clears the tables,
-  and the log prints `_parallel_note`. Index mapping is unchanged: curve `n + 2` is operation `n`.
-- **Tests** - `test_linked.py`: the group as one operation over the conjunction of the members'
-  masks, the leader rule, a group as the second half of a coupled pair, duration and mode
-  mismatches, a member following its peer (a cycle), both `combine_limits` rules; the GUI: the tab
-  lists one curve per group and splits them again when the link goes.
+- **`gui/app/main.py`** - `--version` / `--selftest` before any window exists;
+  `selftest()` prints version / frozen / `res` folder / artwork count / core library and
+  version, and exits non-zero when the bundle is unusable. `_attach_console()` makes a
+  *windowed* Windows build print into the console of the process that started it
+  (`AttachConsole(-1)` + `CONOUT$`). The Qt imports are **optional** (try/except):
+  without Qt only the window is unavailable, the console answers still work - that is
+  what lets the release gate run on a bare container.
+- **`gui/app/resources.py`** - Qt imported *inside* `icon_sizes()` / `app_icon()` only
+  (module level is Qt-free), so `--selftest` works where `libglib-2.0.so.0` is missing.
+- **`gui/app/bridge/markov_core.py`** - `_search_dirs()` also looks in `sys._MEIPASS`,
+  `_MEIPASS/core` and the frozen executable's folder.
+- **`packaging/`** - `marine_operability.spec` (binaries = the core, datas = `res/`,
+  icon, Windows `VSVersionInfo`, macOS `BUNDLE`, ONEFILE switch, and a hard error when
+  the core is missing), `make_release.py` (CMake + Ninja fallback, PyInstaller,
+  `--selftest` gate, staging with `LICENSE` / `README.txt` / `install.sh`, zip or tar.gz,
+  merged `SHA256SUMS.txt`, build-info), `build_windows.ps1`, `build_unix.sh`,
+  `linux/install.sh`, `README.md`.
+- **`.github/workflows/release.yml`** - windows-latest, ubuntu-22.04, macos-13 and
+  macos-14 build + upload; a `publish` job merges the checksums and runs
+  `gh release create`.
+- **`releases/`** - `README.md`, `v0.1.0/README.md`, `RELEASE_NOTES.md`,
+  `SHA256SUMS.txt`; the archives themselves are git-ignored build output.
+- **Verified** - Windows zip (75.1 MB, `d5ccf353...`) and Linux tar.gz (72.8 MB,
+  `ae209b3c...`) hash to their `SHA256SUMS.txt` lines; both `--selftest` pass from a
+  *relocated* extraction (Linux inside WSL with no Qt libraries at all); `install.sh`
+  installs launcher + 8 icons + desktop entry under a fake `$HOME`; the Windows bundle
+  opens its window and survives 8 s. `python -m pytest tests -q` -> 395 passed.
 
 ## Active Decisions
 
-- **A group is the cluster, not the link** - two tasks that start together need not be linked to
-  each other (`B` SS`A` and `C` SS`B` is one group of three), and the thesis's type 1 is about the
-  timestep they share, not about the link that says so.
-- **Strictest limits, exactly the thesis's type 1** - minimum wind and current, the conjunction of
-  the workability grids, one duration; the parametric uncertainty then falls instead of doubling,
-  and no estimator changes.
-- **The sequence keeps its tasks** - the tabs still edit every task on its own; only the model sees
-  one operation, so a group is a *reading* of the sequence (`chain_operations`), never a stored
-  object, and an old `.mopr` needs no migration.
-- **One predecessor per group is structural, not a rule to police** - a task carries at most one
-  link, and a link from one member to another closes a cycle that `problems()` already refuses, so
-  no separate refusal is needed; `_operation_link` documents why it cannot have to choose.
-- **Wording is the thesis's** - "start in the same timestep", "one operation", "section 6.4.4" in
-  the log note.
-- *(kept)* **A session is one document** (`MainWindow.project()`), **restore order is the
-  dependency order**, **a missing block is `null`**, **no dirty flag**, **one source of truth per
-  concept**.
+- **onedir by default** - starts faster and can be inspected; `MARINE_ONEFILE=1` gives
+  the single-file build.
+- **The console answers must never need Qt** - the selftest is the release gate and
+  runs on a container with no `libGL` / `libglib`; a window is the only thing that may
+  require them.
+- **`--selftest` is the gate** - `make_release.py` refuses to package a bundle it
+  cannot run, so a broken artifact never reaches `releases/`.
+- **The core and `res/` travel as PyInstaller data** - `sys._MEIPASS` lookup is what
+  makes the frozen build find them.
+- **No binaries in git** - archives are rebuildable; `SHA256SUMS.txt` identifies them.
+- **Shell scripts must be LF** (`.gitattributes`) - a CRLF `build_unix.sh` dies on
+  `set -eu` under `dash`.
+- *(kept)* A session is one `.mopr`; restore order is the dependency order; one source
+  of truth per concept; a group is the cluster, not the link.
 
-## Blockers
+## Blockers / Known Limits
 
-None. Nothing is half-applied in the tree.
+- **macOS is CI-only** - PyInstaller cannot cross-compile, so the `.app` cannot be
+  produced (or verified) here; `release.yml` itself has never run.
+- **Linux needs a Python with a shared libpython** - Debian's `/usr/bin/python3` fails
+  with *"Python shared library ('libpython3.13.so.1.0') was not found"*; `uv python
+  install 3.12` (or `pyenv --enable-shared`) is the workaround, documented in
+  `packaging/README.md`.
 
 ## Next Steps
 
-1. **Module E, type 2** (`roadmap.md` §2, figure 6.11) - operations of different durations that run
-   together while the weather allows it, re-decided every timestep: a `2^k`-state chain in
-   `core/src/simulate.cpp` beside `walk_pair`, labelled as our extension (the thesis calls it a
-   recommendation).
-2. Optional polish: a read-only timestep spin; higher-order chains; best / median / worst of a sweep
-   in one table; packaging; the README's stale `c45159` mention plus its missing *Licence* section.
+1. Push the tag and let the workflow produce + verify the macOS artifacts (then fix
+   whatever the runners complain about).
+2. Module E type 2 (`roadmap.md` §2, figure 6.11) - unchanged, see `progress.md`.

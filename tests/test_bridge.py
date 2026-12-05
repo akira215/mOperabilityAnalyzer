@@ -6,11 +6,13 @@ README); the validation and locating ones always run.
 import numpy as np
 import pytest
 
+from app.bridge import markov_core
 from app.bridge.markov_core import (
     MarkovCore,
     MarkovCoreError,
     _float_vector,
     _int_vector,
+    library_candidates,
     locate_library,
 )
 
@@ -36,6 +38,42 @@ def _monthly_record(samples: int = 24) -> np.ndarray:
 def test_locate_library_bad_explicit_path():
     with pytest.raises(MarkovCoreError):
         locate_library("C:/definitely/not/here/markov.dll")
+
+
+def test_a_packaged_build_looks_beside_its_frozen_modules(monkeypatch, tmp_path):
+    """PyInstaller keeps the core in ``sys._MEIPASS``, not in ``core/build``.
+
+    A bundle that only searched the checkout's own folders would find nothing,
+    so the frozen locations come first and the checkout comes last.
+    """
+    name = markov_core._library_names()[0]
+    bundled = tmp_path / name
+    bundled.write_bytes(b"not really a library")
+    monkeypatch.delenv("MARKOV_CORE_DIR", raising=False)
+    monkeypatch.setattr(markov_core.sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(markov_core.sys, "frozen", True, raising=False)
+
+    assert locate_library() == bundled
+    assert library_candidates()[0] == bundled
+
+
+def test_a_packaged_executables_folder_is_searched_too(monkeypatch, tmp_path):
+    """A onefile build unpacks to a temp folder: the exe's folder is the one
+    a user can drop a replacement library into."""
+    name = markov_core._library_names()[0]
+    folder = tmp_path / "MarineOperability"
+    folder.mkdir()
+    (folder / name).write_bytes(b"not really a library")
+    monkeypatch.delenv("MARKOV_CORE_DIR", raising=False)
+    monkeypatch.setattr(markov_core.sys, "_MEIPASS", None, raising=False)
+    monkeypatch.setattr(markov_core.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        markov_core.sys, "executable", str(folder / "MarineOperability")
+    )
+
+    found = locate_library()
+    assert found.name == name
+    assert found.parent == folder.resolve()
 
 
 def test_float_vector_rejects_wrong_length():

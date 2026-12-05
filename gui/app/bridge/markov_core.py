@@ -66,6 +66,16 @@ def _search_dirs() -> list[Path]:
     if override:
         dirs.append(Path(override))
 
+    # A packaged build (PyInstaller) keeps the library beside the frozen
+    # modules in ``sys._MEIPASS`` - the bundle's contents folder for an onedir
+    # build, the unpack folder for a onefile one - and, on a onefile build, the
+    # executable's own directory is where a user drops a replacement library.
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        dirs.extend([Path(bundle), Path(bundle) / "core"])
+    if getattr(sys, "frozen", False):
+        dirs.append(Path(sys.executable).resolve().parent)
+
     dirs.extend(
         [
             repo_root / "core" / "build" / "Release",

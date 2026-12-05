@@ -1,0 +1,9 @@
+application   Marine Operability Analysis 0.1.0
+built         2026-12-05T02:17:01-05:00
+artifact      MarineOperability-0.1.0-windows-x64
+platform      Windows-11-10.0.26300-SP0
+python        3.14.7 (CPython)
+PyInstaller   6.22.3
+PySide6       6.12.0
+numpy         2.5.5
+pandas        3.1.1

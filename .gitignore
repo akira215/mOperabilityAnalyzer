@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 core/build/
 build/
+dist/
+releases/*/*/*.zip
+releases/*/*/*.tar.gz
 *.egg-info/
 testfiles/
 docs/_thesis_clean.txt

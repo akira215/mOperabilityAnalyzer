@@ -23,9 +23,16 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize
-from PySide6.QtGui import QIcon
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QIcon
+
+# Qt is imported inside the two functions that build an icon, not here: the
+# ``--selftest`` of a packaged build reports where the artwork lives and must
+# answer on a container that has none of Qt's shared libraries (``libglib-2.0.so.0``
+# and friends are only needed to *draw* something).
 
 #: Window title and application name.
 APP_NAME = "Marine Operability Analysis"
@@ -96,6 +103,8 @@ def resource_path(*parts: str) -> Path:
 
 def icon_sizes() -> list[QSize]:
     """Sizes that are actually available on disk (ascending)."""
+    from PySide6.QtCore import QSize
+
     return [
         QSize(size, size)
         for size in ICON_SIZES
@@ -109,6 +118,9 @@ def app_icon() -> QIcon:
     The master artwork is the fallback for a checkout that never ran
     ``tools/build_icons.py``; a null icon means the ``res`` folder is missing.
     """
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QIcon
+
     icon = QIcon()
     for size in ICON_SIZES:
         path = resource_path("icons", "png", f"app-{size}.png")

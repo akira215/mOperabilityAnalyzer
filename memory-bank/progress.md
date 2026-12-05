@@ -2,12 +2,11 @@
 
 ## What Works
 
-- **C++ core** (`core/`) - the **linked model of thesis sections 6.3 and 6.4.3** behind a plain C
-  ABI: `markov_prepare` estimates the monthly chains, the cross-transitions of equation 6.1, the
-  influence-period distribution of every pair and the joint four-state chain of every coupled pair;
-  `markov_run` simulates one year per sample from any start date; `markov_ecdf_table` builds the
-  table with its DKW band. 1000 years of three operations take a few ms (~50 M linked timesteps/s);
-  `markov_selftest` is an assertion suite that exits non-zero on a failed check.
+- **C++ core** (`core/`) - the **linked model of sections 6.3 / 6.4.3** behind a plain C ABI:
+  `markov_prepare` estimates the monthly chains, equation 6.1's cross-transitions, every pair's
+  influence-period distribution and every coupled pair's joint chain; `markov_run` simulates one year
+  per sample from any start date; `markov_ecdf_table` builds the table with its DKW band (~50 M linked
+  timesteps/s); `markov_selftest` exits non-zero on a failed check.
 - **Module D - coupled pairs** (core `estimate_coupled_pairs` / `walk_pair` / `markov_coupled`,
   bridge, analysis `chain_operations` / `unsupported_couplings`): one joint chain over
   `[0 0] [0 1] [1 0] [1 1]` (state `2 * first + second`, table 6.1) per month and walked jointly - it
@@ -19,11 +18,9 @@
   are **one operation** - lowest wind and current, workable only where every member is, one common
   duration and mode - so the Downtime tab lists one curve named `A + B` and the log says why. Same
   estimator, no core change; type 2 (figure 6.11) is still open.
-- **Metocean model + preparation** (`models/metocean.py`) - CSV layout, user-bound columns, alias
-  detection, validation (NaN, ordering, interval, gaps; only `timestamp` is required, and a quantity
-  bound to *"Not available"* loads with a warning); `interp_spline` (not-a-knot cubic, pure numpy),
-  `resample_hourly` / `can_resample_hourly` and the gap filler (`find_gaps` / `fill_gaps` /
-  `gap_fill_refusal`: up to `SMALL_GAP_HOURS` (24) splined, wider from other years, a gap ramped).
+- **Metocean model + preparation** (`models/metocean.py`) - CSV layout and column binding, alias
+  detection, validation (only `timestamp` is required), `interp_spline` (not-a-knot cubic, numpy),
+  `resample_hourly`, and the gap filler (`gap_fill_refusal`: <= 24 h splined, wider from other years).
 - **Activity model** (`models/activity.py`, `models/sequence.py`) - `HsTpTable` (validated grid,
   `band_indices` lookup), `Activity` (name, uid, mode, duration, stop costs, limits, uid-keyed
   `links`) and `TaskSequence` (four relation kinds, cycle refusal, JSON at `SEQUENCE_VERSION = 1`).
@@ -32,9 +29,8 @@
   `year_days` / `sweep_hours` / `sweep_starts` / `downtime_table` / `downtime_frame` / `monthly_frame`),
   `daily` (the `(day, year)` grids, `waiting_steps`, `month_ticks`, `daily_curves` -> P25 - P90) and
   the reference `estimate_markov`, `monthly_exceedance`, `hs_tp_table`, `planned_schedule`.
-- **Checks against the thesis** (`tools/`) - tools that print their reasoning and exit 0:
-  `check_case_study_ch6.py` / `_ch7.py` (limits, figure 6.10, tables 7.1 / 7.3, the cycle on P9),
-  `check_downtime_against_record.py`, `merge_noaa_hindcast.py`.
+- **Checks against the thesis** (`tools/`) - printing their reasoning and exiting 0:
+  `check_case_study_ch6.py` / `_ch7.py`, `check_downtime_against_record.py`, `merge_noaa_hindcast.py`.
 - **GUI** (`gui/app/views/`) - five tabs, all live:
   - **Import**: the CSV layout step, live per-variable dropdowns, a full-length preview (74 310 rows
     in ~0.09 s) with headers that fill the pane, in-memory row deletion, *Save table as...*, and an
@@ -55,9 +51,8 @@
     open + save and a per-task Hs-Tp grid of bands one step wide, opened through the same commit
     path as the panel's *Edit grid...*.
   - **The Gantt's axis zooms** (`roadmap.md` §6, done): the hour ruler is pinned *above* the rows and
-    the scale runs from *fit* to **10 h across the chart** (`MIN_VISIBLE_HOURS`, a px/h ceiling);
-    `_view_start` moves under a scroll bar, `Shift` + wheel, `reveal()`, `Ctrl` + wheel at the cursor,
-    the **Zoom** frame and `Ctrl+=` / `Ctrl+-` / `Ctrl+0`; view state, never model state.
+    the scale runs from *fit* to **10 h across the chart**; `_view_start` moves under a scroll bar,
+    `Shift` + wheel, `reveal()`, `Ctrl` + wheel, the **Zoom** frame and `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
   - **Downtime (tab 5)**: the linked model over the whole sequence - **Run asks how many
   simulations a day (1 - 24) and sweeps every day of the year at those evenly spaced hours**,
   one cached run per `(month, day, hour)`, so the calendar and the hour combo offer only what was
@@ -82,20 +77,21 @@
 - **Application identity** (`resources.py`, `res/`, `tools/build_icons.py`) - one master PNG expanded
   into the PNG ladder, `.ico`, `.icns`, iconset and Linux `.desktop` by `install_app_icon()`, and
   `ensure_windowed_platform()` so a leftover `QT_QPA_PLATFORM=offscreen` cannot hide the window.
-- **Tests** (`tests/`) - **388 passed, 0 skipped** (~5 s): the models and their refusals, both
-  analyses, the linked model (equation 6.1 by hand, figure 6.6, **§6.4.3's coupled pair** and
-  **§6.4.4 type 1's group** counted by hand, the refusals, the timestep guard, the sweep helpers,
-  the DKW band, determinism, the runtime budget), the daily grids and their percentiles
-  (`test_daily.py`), the project document (`test_project.py`: round trip, empty blocks, every
-  refusal, a gap-filled note, Save As), the bridge against the real DLL, the spline and the hourly
-  grid, the gap filler, `negative_mask`, the tables and their exports, the charts, the sequence /
-  schedule passes, the Gantt's zoom, and the GUI tabs - the painted glyphs, the *Edit* frame and
-  *Remove Negatives*, the downtime sweep and its refusals, the monthly export against the table,
-  the daily graph's curves, a coupled pair and a parallel group run end to end.
-- **Real data** - `testfiles/series-temporelles2/point_P9.csv` (102 144 samples, 3-hourly, 1979-2013)
-  auto-binds `Time` / `Hs` / `Tp` / `U10`; `testfiles/statistiques2/` the reference `Monthly_*` /
-  `Roses_*` / `Scatter_*.xlsx`; `testfiles/noaa/` the 22 yearly `41010h<year>.txt.gz`, the merged
-  `Noaa41010h1990-2011.csv` (183 444 rows, 148 gaps) and its `_rd` hourly export (192 840 rows).
+- **Packaged release** (`packaging/`, `releases/`) - a self-contained *onedir* bundle
+  per platform: `marine_operability.spec` (core as a binary, `res/` as data, icon,
+  Windows version resource, macOS `.app`), `make_release.py` (CMake + Ninja fallback ->
+  PyInstaller -> the bundle's own `--selftest` as a gate -> staging -> zip / tar.gz ->
+  merged `SHA256SUMS.txt`), `build_windows.ps1` / `build_unix.sh`, a Linux `install.sh`
+  (launcher, hicolor icons, desktop entry) and `.github/workflows/release.yml` for the
+  macOS artifacts. `--version` / `--selftest` answer without Qt, a display or a data
+  file, so an artifact can be checked anywhere.
+- **Tests** (`tests/`) - **395 passed, 0 skipped** (~5 s): the models and their refusals, both
+  analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and
+  **§6.4.4 type 1's group** counted by hand, the timestep guard, the sweep helpers, the DKW band,
+  determinism, the runtime budget), the daily grids, the project document, the bridge against the real
+  DLL, the spline and the gap filler, the tables / exports, the charts, and every GUI tab end to end.
+- **Real data** - `testfiles/`: the 1979-2013 P9 3-hourly record (102 144 samples), the reference
+  `Monthly_*` / `Roses_*` / `Scatter_*.xlsx`, and the NOAA hindcast (183 444 rows, 148 gaps).
 
 ## What's Left to Build
 
@@ -106,15 +102,19 @@
 - **Higher-order chains**: the chains are order 1 while the thesis' order test kept 6 / 8 (see
   *Known Issues*); part E of `tools/check_case_study_ch6.py` prices it on A at P50 / P90 / P95.
 - **Polish and reach**: a read-only timestep spin, best / median / worst of a sweep in one table
-  (a view, not a model change); an image or Excel export, more input formats, a PyInstaller spec
-  (`res/icons/app.ico` / `app.icns`, `--add-data res`) with a Linux helper and a 1024 px master.
+  (a view, not a model change); an image or Excel export, more input formats, a signed / notarised
+  macOS build, and a 1024 px master icon.
 
 ## Current Status
 
 - **The linked model is the only core** and the five tabs all work: import, exceedance, Hs / Tp,
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
-- `python -m pytest tests -q` -> **388 passed, 0 skipped** (~5 s);
+- `python -m pytest tests -q` -> **395 passed, 0 skipped** (~5 s);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
+- **Two artifacts are verified and waiting in `releases/v0.1.0/`**: the Windows zip and the
+  Linux tar.gz, both self-contained, both hash to `SHA256SUMS.txt` and both pass
+  `--selftest` after being unpacked somewhere else. The macOS `.app` needs a Mac, so it
+  comes from the workflow.
 - **A session is one `.mopr`**: *File > Save project* writes the record, the plan and the downtime
   run together, and *Open project* restores all five tabs without simulating anything.
 - **Both case studies are checked by tools**: `check_case_study_ch7.py` reproduces tables 7.1 / 7.3
