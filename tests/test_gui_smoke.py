@@ -13,7 +13,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCharts import QValueAxis
 from PySide6.QtCore import QDate, QItemSelectionModel, QPoint, Qt
-from PySide6.QtGui import QContextMenuEvent, QFontMetrics, QPalette
+from PySide6.QtGui import QContextMenuEvent, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -99,8 +99,8 @@ def test_main_window_builds(qapp):
     window.close()
 
 
-def test_import_file_buttons_need_a_file(qapp, tmp_path):
-    """*Rows...* and *Load & validate* stay disabled (grey) until a file is chosen."""
+def test_metocean_menu_mirrors_the_file_actions(qapp, tmp_path):
+    """The file's verbs are in the menu bar, and they follow the loaded record."""
     csv = tmp_path / "chosen.csv"
     pd.DataFrame(
         {
@@ -111,29 +111,93 @@ def test_import_file_buttons_need_a_file(qapp, tmp_path):
 
     window = MainWindow()
     view = window.import_view
-    # Nothing to act on yet: disabled, and Qt greys the label out (disabled group
-    # of the palette differs from the active one, on every style).
-    for button in (view.rows_button, view.load_button):
-        assert button.isEnabled() is False
-        palette = button.palette()
-        assert palette.color(
-            QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText
-        ) != palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText)
+    # The new menu sits right after File, with its three items in that order.
+    assert [action.text() for action in window.menuBar().actions()] == [
+        "&File",
+        "&Metocean data",
+        "&Activities",
+    ]
+    metocean_menu = window.menuBar().actions()[1].menu()
+    assert [action.text() for action in metocean_menu.actions()] == [
+        "&Import Data",
+        "Headers && data rows",
+        "Save Metocean data",
+    ]
+    # The tab no longer carries any of the four buttons, and the file box only
+    # names the record on screen.
+    labels = [button.text() for button in view.findChildren(QPushButton)]
+    for label in ("Browse...", "Rows...", "Load && validate", "Save table as..."):
+        assert label not in labels
+    assert view.path_edit.isReadOnly() is True
+
+    # Importing is always offered; the other two need a record to act on.
+    assert window.import_action.isEnabled() is True
+    assert window.headers_action.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
 
     view.path_edit.setText(str(csv))
-    assert view.rows_button.isEnabled() is True
-    assert view.load_button.isEnabled() is True
+    view._load()
+    assert window.headers_action.isEnabled() is True
+    assert window.save_data_action.isEnabled() is True
 
-    # A chosen file that cannot be loaded keeps the buttons usable, so the mapping
-    # can be corrected and the load retried.
-    bad = tmp_path / "bad.csv"
-    bad.write_text("not,a,metocean,file\n1,2,3,4\n", encoding="utf-8")
-    view.path_edit.setText(str(bad))
-    assert view.load_button.isEnabled() is True
+    # Emptying the window greys them again, so the menu never claims data that
+    # is not there.
+    view.set_series(None)
+    assert window.headers_action.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
+    window.close()
 
-    view.path_edit.clear()
-    assert view.rows_button.isEnabled() is False
-    assert view.load_button.isEnabled() is False
+
+def test_activities_menu_opens_and_saves_the_sequence(qapp, tmp_path, monkeypatch):
+    """The plan's verbs are in the menu bar, and *Save Sequence* follows the tasks."""
+    window = MainWindow()
+    view = window.activity_view
+    # The third menu sits beside the two file menus, with the plan's two verbs.
+    activities_menu = window.menuBar().actions()[2].menu()
+    assert [action.text() for action in activities_menu.actions()] == [
+        "&Open Sequence",
+        "Save Sequence",
+    ]
+    # The tab no longer carries either of them.
+    labels = [button.text() for button in view.findChildren(QPushButton)]
+    assert "Open plan..." not in labels
+    assert "Save plan..." not in labels
+
+    # An empty tab has nothing to write; opening a plan is always offered.
+    assert window.open_sequence_action.isEnabled() is True
+    assert window.save_sequence_action.isEnabled() is False
+
+    # A task the user creates wakes *Save Sequence* up ...
+    def fake_exec(dialog):
+        dialog.name_edit.setText("Survey")
+        dialog.activity = dialog.result_activity()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ActivityDialog, "exec", fake_exec)
+    view.add_button.click()
+    assert [task.name for task in view.sequence] == ["Survey"]
+    assert window.save_sequence_action.isEnabled() is True
+
+    # ... and writing it through the menu writes the plan the tab holds.
+    plan = tmp_path / "plan.json"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *args: (str(plan), ""))
+    )
+    window.save_sequence_action.trigger()
+    assert plan.is_file()
+    assert "Saved 1 task(s) to plan.json." in view.state.text()
+
+    # Emptying the tab greys it again, and the menu is the way back in: the
+    # action loads the file with the very handler the tab's button used.
+    view.set_sequence(None)
+    assert window.save_sequence_action.isEnabled() is False
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(plan), ""))
+    )
+    window.open_sequence_action.trigger()
+    assert [task.name for task in view.sequence] == ["Survey"]
+    assert "Opened plan.json." in view.state.text()
+    assert window.save_sequence_action.isEnabled() is True
     window.close()
 
 
@@ -539,19 +603,19 @@ def test_import_save_edited_table(qapp, tmp_path, monkeypatch):
 
     window = MainWindow()
     view = window.import_view
-    assert view.save_button.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
     assert view._save_table() is None  # nothing loaded: nothing is written
     assert "Load a metocean file" in view.status_label.text()
 
     view.path_edit.setText(str(csv))
     view._load()
-    assert view.save_button.isEnabled() is True
+    assert window.save_data_action.isEnabled() is True
 
     # The dialog opens beside the imported file, under "<file>_rd.csv".
     suggested = view._default_save_path()
     assert suggested == tmp_path / "native_rd.csv"
 
-    # Delete a sample, then save to the proposed place.
+    # Delete a sample, then save to the proposed place with the menu item.
     view.preview.selectRow(1)
     view._delete_selected_rows()
     assert view.preview_model.rowCount() == 3
@@ -563,14 +627,14 @@ def test_import_save_edited_table(qapp, tmp_path, monkeypatch):
         return str(suggested), "CSV files (*.csv)"
 
     monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(fake_save_dialog))
-    saved = view._save_table()
+    window.save_data_action.trigger()  # *Metocean data > Save Metocean data*
 
-    assert saved == suggested
+    assert suggested.is_file()
     assert asked["suggested"] == str(suggested)
     assert "*.csv" in asked["filters"]
     assert "Saved 3 row(s) to native_rd.csv" in view.status_label.text()
 
-    written = pd.read_csv(saved)
+    written = pd.read_csv(suggested)
     assert list(written.columns) == [
         "timestamp",
         "Hs",
@@ -587,7 +651,7 @@ def test_import_save_edited_table(qapp, tmp_path, monkeypatch):
     # sample really is gone, so the reloaded file reports the resulting time gap
     # instead of silently shifting the remaining timestamps.
     assert len(pd.read_csv(csv)) == 4
-    view.path_edit.setText(str(saved))
+    view.path_edit.setText(str(suggested))
     view._load()
     assert view.preview_model.rowCount() == 3
     assert view.column_combos["hs"].currentText() == "Hs"
@@ -1775,8 +1839,8 @@ def test_layout_dialog_restores_a_previous_choice(qapp, tmp_path):
     qapp.processEvents()
 
 
-def test_import_browse_asks_for_the_layout(qapp, tmp_path, monkeypatch):
-    """Opening a file shows its first lines and loads it with the chosen layout."""
+def test_import_menu_asks_for_the_layout(qapp, tmp_path, monkeypatch):
+    """*Import Data* shows the first lines of the file and loads the chosen layout."""
     path = _write_preamble_export(tmp_path)
     monkeypatch.setattr(
         QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(path), ""))
@@ -1785,7 +1849,7 @@ def test_import_browse_asks_for_the_layout(qapp, tmp_path, monkeypatch):
 
     window = MainWindow()
     view = window.import_view
-    view._browse()
+    window.import_action.trigger()  # *Metocean data > Import Data*
 
     assert view._layout == CsvLayout(header_row=1, first_data_row=3)
     assert view.column_combos["timestamp"].currentText() == "Time"
@@ -1804,6 +1868,10 @@ def test_import_browse_asks_for_the_layout(qapp, tmp_path, monkeypatch):
     # The preview names the source column, so the mapping is visible.
     assert view.preview_model.rowCount() == 3
     assert view.preview_model.headerData(1, Qt.Orientation.Horizontal) == "Hs (m) [Hs]"
+    # The path box names what was read (read-only) and the file actions wake up.
+    assert view.path_edit.text() == str(path)
+    assert window.headers_action.isEnabled() is True
+    assert window.save_data_action.isEnabled() is True
     window.close()
 
 
@@ -1818,16 +1886,19 @@ def test_cancelling_the_layout_dialog_loads_nothing(qapp, tmp_path, monkeypatch)
 
     window = MainWindow()
     view = window.import_view
-    view._browse()
+    window.import_action.trigger()
 
     assert view.series is None
     assert view._layout is None
     assert "not chosen" in view.status_label.text()
+    # Nothing was read, so the two file actions stay greyed out.
+    assert window.headers_action.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
     window.close()
 
 
 def test_choosing_the_layout_loads_a_preamble_file(qapp, tmp_path, monkeypatch):
-    """The preamble is read as data until *Rows...* places the header on line 2."""
+    """The preamble is read as data until *Headers & data rows* places the header."""
     path = _write_preamble_export(tmp_path)
     window = MainWindow()
     view = window.import_view
@@ -1838,7 +1909,11 @@ def test_choosing_the_layout_loads_a_preamble_file(qapp, tmp_path, monkeypatch):
     assert "Cannot load the data" in view.status_label.text()
 
     monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
-    view._on_choose_layout()  # the "Rows..." button
+    # No record reached the preview, so the menu keeps both file actions greyed
+    # out: *Import Data* is the way back (it asks for the layout again). The
+    # wrapper the menu item calls is what re-places the header here.
+    assert window.headers_action.isEnabled() is False
+    view.choose_layout()
 
     assert view.series is not None
     assert len(view.series) == 3

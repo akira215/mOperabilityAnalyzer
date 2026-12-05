@@ -6,6 +6,13 @@ the tabs hold into a :class:`~app.models.project.Project`,
 :meth:`MainWindow.set_project` puts one back on screen, and the File menu reads and
 writes the ``.mopr`` file that carries it. The views keep their own state, so the
 window is the only object that has to know all three of them at once.
+
+The metocean file's own verbs are in the **Metocean data** menu beside *File*
+(*Import Data*, *Headers & data rows*, *Save Metocean data*): the tab holds the
+record and the edits, the menu holds what is done with the file, and the two
+actions that need a record follow ``ImportView.seriesLoaded``. The plan's verbs are
+in the **Activities** menu in the same way (*Open Sequence*, *Save Sequence*), and
+*Save Sequence* follows ``ActivityView.sequenceChanged``.
 """
 from __future__ import annotations
 
@@ -53,6 +60,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
 
         self.import_view.seriesLoaded.connect(self._on_series_loaded)
+        # The file actions in the menu bar need a record, so they follow the same
+        # signal every tab follows (see _sync_metocean_actions).
+        self.import_view.seriesLoaded.connect(self._sync_metocean_actions)
+        # ... and *Save Sequence* needs a task, so it follows the plan the same way.
+        self.activity_view.sequenceChanged.connect(self._sync_activity_actions)
         # Both analysis tabs follow the preview: they analyse the edited series.
         self.import_view.seriesLoaded.connect(self.exceedance_view.set_series)
         self.import_view.seriesLoaded.connect(self.hstp_view.set_series)
@@ -84,6 +96,28 @@ class MainWindow(QMainWindow):
             suffix = ""
         self.statusBar().showMessage(f"Loaded {len(series)} samples{suffix}.")
 
+    def _sync_metocean_actions(self, series) -> None:
+        """The two file actions need a record: no data on screen, nothing to do.
+
+        ``seriesLoaded`` already announces every load - an import, a re-bound
+        column, a filled or resampled record, a project's record - and ``None``
+        when a load failed or the window was emptied, so the menu cannot claim
+        otherwise. *Import Data* stays available: it is how a record is chosen.
+        """
+        has_data = series is not None
+        self.headers_action.setEnabled(has_data)
+        self.save_data_action.setEnabled(has_data)
+
+    def _sync_activity_actions(self, sequence) -> None:
+        """*Save Sequence* needs a task: an empty tab has nothing to write.
+
+        ``sequenceChanged`` already announces every structural change - a task
+        added, duplicated, removed, moved or linked, a plan opened, a project
+        restored or emptied - so the menu cannot claim a plan that is not there.
+        *Open Sequence* stays available: it is how a plan is chosen.
+        """
+        self.save_sequence_action.setEnabled(bool(len(sequence)))
+
     def _on_tab_changed(self, index: int) -> None:
         # Looked up by widget, so inserting a tab cannot silently break the refresh.
         if index == self.tabs.indexOf(self.downtime_view):
@@ -94,7 +128,7 @@ class MainWindow(QMainWindow):
     # -- the project file (roadmap §5) --------------------------------------
 
     def _build_menus(self) -> None:
-        """The File menu: one document for the record, the plan and the run."""
+        """The File menu (one document), the Metocean data menu (one CSV) and Activities."""
         file_menu = self.menuBar().addMenu("&File")
         new_action = file_menu.addAction("&New project", self.new_project)
         new_action.setShortcut(QKeySequence.StandardKey.New)
@@ -108,6 +142,51 @@ class MainWindow(QMainWindow):
         save_as_action = file_menu.addAction("Save project &as...", self.save_project_as)
         save_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         save_as_action.setStatusTip(f"Write the session to a new {FILE_SUFFIX} file.")
+
+        # The metocean file's own verbs live in the menu bar: the tab says what was
+        # read (and edits it), the menu says what is done with the file. Both of the
+        # last two need a record, so they start greyed out and follow
+        # _sync_metocean_actions from then on.
+        metocean_menu = self.menuBar().addMenu("&Metocean data")
+        self.import_action = metocean_menu.addAction(
+            "&Import Data", self.import_view.import_data
+        )
+        self.import_action.setStatusTip(
+            "Choose a metocean CSV, place its column-name line, then load it."
+        )
+        self.headers_action = metocean_menu.addAction(
+            "Headers && data rows", self.import_view.choose_layout
+        )
+        self.headers_action.setStatusTip(
+            "Show the first lines of the file and choose which one holds the "
+            "column names and where the data starts."
+        )
+        self.save_data_action = metocean_menu.addAction(
+            "Save Metocean data", self.import_view.save_table
+        )
+        self.save_data_action.setStatusTip(
+            "Write the table on screen to a new CSV file."
+        )
+        self.headers_action.setEnabled(False)  # nothing on screen to place a header on
+        self.save_data_action.setEnabled(False)  # nothing on screen to save
+
+        # The plan's own verbs live here too: the tab holds the tasks, the menu says
+        # what is done with the file. *Save Sequence* starts greyed out and follows
+        # activity_view.sequenceChanged from then on.
+        activities_menu = self.menuBar().addMenu("&Activities")
+        self.open_sequence_action = activities_menu.addAction(
+            "&Open Sequence", self.activity_view.open_sequence
+        )
+        self.open_sequence_action.setStatusTip(
+            "Load a task sequence saved earlier as a JSON plan file."
+        )
+        self.save_sequence_action = activities_menu.addAction(
+            "Save Sequence", self.activity_view.save_sequence
+        )
+        self.save_sequence_action.setStatusTip(
+            "Write the sequence to a JSON plan file."
+        )
+        self.save_sequence_action.setEnabled(False)  # no task to write yet
 
     def project(self) -> Project:
         """The whole session as one document: the record, the plan and the run.

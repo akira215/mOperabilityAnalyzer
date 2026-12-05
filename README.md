@@ -147,10 +147,12 @@ and it has to be told apart from a plain *Finish to Start* before the badge is r
 grid dialog - the column says how large the grid is (`3 Hs x 8 Tp`) and every edit lands in
 one place. The toolbar's **Task edit** frame adds, duplicates (the copy is placed below its
 source and linked to it), removes and moves the selected task up / down - a glyph per
-button, with the sentence it would have said kept in the tooltip - and the row then opens
-or saves the plan as JSON. The time axis is **elapsed planned hours only** - a plan, not a
-weather-dependent duration - and the status line always says what the plan is or why it
-cannot be made.
+button, with the sentence it would have said kept in the tooltip. The plan's own file
+verbs are in the **Activities** menu beside *Metocean data*: *Open Sequence* reads a
+JSON plan into the three views and *Save Sequence* writes the one on screen, so it stays
+greyed out while the tab holds no task and wakes up as soon as one is added or loaded.
+The time axis is **elapsed planned hours only** - a plan, not a weather-dependent
+duration - and the status line always says what the plan is or why it cannot be made.
 
 The hour ruler is pinned above the rows and the task names stay in their column: only the
 bars move. The axis zooms from the **whole plan** (the default, every bar in view) down to
@@ -196,17 +198,29 @@ PyInstaller `--icon` / `--add-data`, macOS bundling and the PyObjC note) are in
 ## Metocean CSV format
 
 One row per sample, evenly spaced in time. Hindcast exports generally open with a
-preamble (site and position, then the column names, then a line of units), so opening
-a file first shows its **first 10 lines** and asks two questions: which line holds the
-column names and where the data starts. Both answers are highlighted in the text and
-the number / names of the resulting columns are shown, so the preamble and the units
-line can be skipped without editing the file; everything above the first data row is
-ignored. **No header row** is offered too — the columns are then numbered `Column 1`,
-`Column 2`, ... A trailing comma on every data line (very common in those exports) is
-not turned into an empty extra column. The choice is remembered per file, so
-*Load & validate* does not ask again; **Rows...** re-opens the window to change it.
-Both buttons stay greyed out until a file has been chosen (typed, or picked with
-**Browse...**), so the tab never offers an action that has no file to work on.
+preamble (site and position, then the column names, then a line of units), so
+**Metocean data > Import Data** first shows the file's **first 10 lines** and asks two
+questions: which line holds the column names and where the data starts. Both answers
+are highlighted in the text and the number / names of the resulting columns are shown,
+so the preamble and the units line can be skipped without editing the file; everything
+above the first data row is ignored. **No header row** is offered too — the columns are
+then numbered `Column 1`, `Column 2`, ... A trailing comma on every data line (very
+common in those exports) is not turned into an empty extra column. The choice is
+remembered per file, so a re-bound column does not ask again; **Metocean data >
+Headers & data rows** re-opens the window to change it.
+
+The file's three verbs live in the **Metocean data** menu beside *File* — the tab
+says what was read and edits it, the menu says what is done with the file:
+
+- **Import Data** — pick a CSV, place its header, load and validate it (always
+  available: it is how a record gets on screen).
+- **Headers & data rows** — re-open the first-lines window for the file on screen,
+  then reload it.
+- **Save Metocean data** — write the edited table to a CSV (see below).
+
+The last two act on a record, so they stay greyed out until one is loaded — a failed
+load leaves them disabled, and *Import Data* is the way back. The **Metocean file** box
+on the tab is read-only: it only ever names the file the record came from.
 
 The import tab then lists the file's columns and pre-selects the ones it recognises
 (case-insensitive, and ignoring spaces / `_` / `-`); every selection can be re-bound
@@ -215,7 +229,7 @@ summary and status line are refreshed without re-reading the file (the parsed CS
 cached). Code can do the same through
 `MetoceanSeries.from_csv(path, column_map={"hs": "Hm0"}, layout=CsvLayout(1, 3))`.
 
-**Save table as...** writes the edited table back to a CSV: the columns are renamed to
+**Save Metocean data** writes the edited table back to a CSV: the columns are renamed to
 `timestamp`, `Hs`, `Tp`, `Windspeed` and `Current` (only the quantities the file
 actually has) and the rows deleted from the preview are left out. The dialog opens
 next to the imported file with `<file>_rd.csv` pre-filled; the imported file itself is
@@ -290,7 +304,7 @@ filler calls — so a curve through the samples comes back intact
 instead of being flattened at the ends.
 The result is flagged rather than silently believed: the validation summary carries
 a warning naming how many of the grid's samples are interpolated, the status line
-says *interpolated to a 1 h grid*, and *Save table as...* proposes `<file>_h.csv`
+says *interpolated to a 1 h grid*, and *Save Metocean data* proposes `<file>_h.csv`
 instead of `<file>_rd.csv`. The imported file is never touched, and **Use original
 record** switches back. Because the record really is hourly, the Downtime tab then
 starts at a **Step** of 60 min, so a 4 h operation counts as four steps instead of

@@ -34,7 +34,7 @@ Layered, with the heavy computation isolated from the UI:
   every ancestor pair and every coupled pair's joint chain; `markov_run` walks one year per sample - the
   first operation from its own chain, the rest the timestep after their predecessor, forced workable
   until the influence deadline, then from the predecessor's cross-transition and their own `P01` /
-  `P11`. Immutable, so one start date per call is cheap (a few ms) and the tab can offer all 365.
+  `P01` / `P11`, forced workable until the influence deadline; immutable, so all 365 starts are cheap.
 - **An influence period is a deadline in project time** (`finish + D`, the latest of the overlapping
   periods), not a countdown of the successor - step 6 of figure 6.6.
 - **A coupled pair is one joint chain** (§6.4.3): state `2 * first + second` over `[0 0] [0 1] [1 0]
@@ -45,8 +45,7 @@ Layered, with the heavy computation isolated from the UI:
   reads the `START_TO_START` clusters (union-find, so authoring order and direction do not matter),
   `combine_limits` merges the members into one `Activity` (lowest wind / current, workable only where
   every member is, one common duration and mode) and `chain_operations` walks that chain through the
-  same estimator - the sequence keeps its tasks, only the model sees the operation. The group's one
-  predecessor is the single link a member carries that is not start-to-start.
+  same estimator; its one predecessor is the single link a member carries that is not start-to-start.
 - **One year is one sample on a fixed 365-day template** (non-leap), so a start date is a step index;
   a year that cannot finish inside ten is censored (`NaN`), counted and left out of the ECDF, because a
   band around an invented tail would be a lie.
@@ -69,9 +68,7 @@ Layered, with the heavy computation isolated from the UI:
 - **Derived records are view switches, not second series**: `self._fill_gaps` / `self._hourly` rebuild
   them inside the one refresh path, so a re-bind or a deletion cannot leave a stale copy; nothing is
   written to disk and an invented sample always says so (`warning`, status count, `_filled` / `_h`).
-  The editing buttons live in **one frame** beside the column mapping - `QGroupBox("Edit")` with
-  *Fill gaps*, *Resample to 1 h* and *Remove Negatives*, refreshed by `_update_series_actions`, which
-  greys one out with the model's reason in its tooltip; both captions stay short (no wrap).
+  The three editing buttons sit in one *Edit* frame beside the mapping, greyed with their reason.
 - **Every deletion is the same deletion**: `_excluded_rows` (positions in the parsed frame) is the
   single way a row leaves the record - a context-menu selection, or *Remove Negatives* over
   `MetoceanSeries.negative_mask()` - so *Restore deleted row(s)* is always the way back, and
@@ -84,12 +81,10 @@ Layered, with the heavy computation isolated from the UI:
   `MetoceanFormatError`), canonical headers, proposed beside `source_path`, timestamps never re-based.
 - **One band convention for every table**: edges from 0 by the step to the first edge at or above the
   observed maximum, a sample **on** an edge going up, the last band closed, negatives clamped, edges
-  rounded to six decimals; `analysis/exceedance.py` owns it (`range_edges`, `band_indices`,
-  `range_labels`) and `HsTpTable.is_workable` / `workable_mask` share the lookup.
+  rounded to six decimals; `analysis/exceedance.py` owns it, `HsTpTable` shares the lookup.
 - **An axis is a run of bands one step wide, and a table stores one centre per cell**:
-  `band_edges(low, high, step)` stops at the **first edge at or above** `high`, `band_centres(edges)`
-  is the middle of each band (a saved task reloads identically), `band_indices(values, thresholds)` is
-  the `searchsorted` lookup - an edge value going up, out-of-range clamped.
+  `band_edges(low, high, step)` stops at the first edge at or above `high`, `band_centres(edges)` is the
+  middle of each band (a task reloads identically), `band_indices` is the clamped `searchsorted` lookup.
 - **A table's look is one module** (view detail: `uiPatterns.md`, read on demand): `range_table` /
   `heat` own the rule, the delegates and the ramp; the headers, chart axes and glyphs live there.
 - **Exceedance is a per-month band frequency**: shares per band and month, plus the record's total in
@@ -101,18 +96,29 @@ Layered, with the heavy computation isolated from the UI:
 - **The Gantt axis is planned elapsed hours**: `planned_schedule` walks `topological_order()` - a
   fan-in starts at the latest predecessor, each link kind offsets by the right end, a coupled pair is
   forced to touch (`coupled_gaps()` names those left apart). A bar is a plan: no weather, no stop costs.
-- **Every tab follows the import through a signal**: `ImportView.seriesLoaded` reaches the status bar
-  and both analysis views; `MainWindow._on_tab_changed` resolves tabs with `indexOf(...)`; deleted rows
-  live in `_excluded_rows` and never touch the file.
+- **Every tab follows the import through a signal**: `ImportView.seriesLoaded` reaches the status bar,
+  both analysis views and the menu bar's two record-dependent actions (`_sync_metocean_actions`, the
+  one owner of that enable state - "no data" is `series is None`, never "a path is typed");
+  `MainWindow._on_tab_changed` resolves tabs with `indexOf(...)`; deleted rows live in
+  `_excluded_rows` and never touch the file.
+- **A tab that owns a document says so through a signal too**: `ActivityView.sequenceChanged`
+  (emitting the `TaskSequence`) is emitted by `_reload_sequence()`, the single path of every
+  structural change (add / duplicate / remove / move / link, `set_sequence`, `set_project`), and
+  `MainWindow._sync_activity_actions` is its one owner, greying *Save Sequence* while
+  `len(sequence) == 0`; *Open Sequence* never greys - it is how a plan is chosen.
+- **The file's verbs are in the menu bar, the record / plan and their edits in the tab**:
+  `&Metocean data` and `&Activities` (both right after `&File`) hold *Import Data* / *Headers & data
+  rows* / *Save Metocean data* and *Open Sequence* / *Save Sequence* - thin public wrappers
+  (`import_data` / `choose_layout` / `save_table`, `open_sequence` / `save_sequence`) over the
+  private handlers, so neither tab carries a file button and `import_view.path_edit` is
+  **read-only** (``setText`` still works in tests).
 - **The downtime graph is a view of the tab**: `DowntimeChartDialog` owns no run and no table -
-  `set_curve_index` re-reads `_result`, and its date and hour controls write through
-  `set_start(date, hour)` to a start the sweep already computed (a lookup, never a simulation) - a
-  refused run or a new plan **closes** it, so a picture never outlives its numbers.
+  `set_curve_index` re-reads `_result`, its date / hour controls write through `set_start(...)` to a
+  start the sweep already computed, and a refused run or a new plan **closes** it.
 - **The daily graph and the monthly frame are views too**: `analysis/daily.py` builds a `(day, year)`
   grid - `sweep_grid` from the runs of the hour on screen, `record_grid` from the hindcast's workable
   mask by one `np.bincount` over `day * years + year` - and takes the P25 - P90 across a day's years,
-  so `DailyChartDialog`'s metric and scope combos are lookups and 29 February has no row; the monthly
-  table and `monthly_frame()` share `_monthly_values` and `MONTHLY_HEADERS`.
+  so the dialog's combos are lookups and 29 February has no row; the monthly table reuses `monthly_frame()`.
 - **A session is one document, and only the window knows all three tabs**: `MainWindow.project()`
   gathers (`import_view.series`, `activity_view.sequence`, `downtime_view.run_state()`, `data_notes()`),
   `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`), and

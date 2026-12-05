@@ -33,10 +33,11 @@
   `check_case_study_ch6.py` / `_ch7.py`, `check_downtime_against_record.py`, `merge_noaa_hindcast.py`.
 - **GUI** (`gui/app/views/`) - five tabs, all live:
   - **Import**: the CSV layout step, live per-variable dropdowns, a full-length preview (74 310 rows
-    in ~0.09 s) with headers that fill the pane, in-memory row deletion, *Save table as...*, and an
+    in ~0.09 s) with headers that fill the pane, in-memory row deletion, and an
     **Edit** frame beside the mapping (buttons stacked): *Fill gaps* / *Undo*, *Resample to 1 h* /
     *Use original record*, *Remove Negatives* - each greys out with its reason (`gap_fill_refusal`,
-    `_interpolated_view_reason`).
+    `_interpolated_view_reason`). The file verbs are in the **Metocean data** menu (*Import Data*,
+    *Headers & data rows*, *Save Metocean data*); the tab only keeps a read-only file-name box.
   - **Exceedance**: range table (bounds under one caption, a month per column, a bold `Year` behind a
     rule, an editable step), its CSV export, its curves (a check box each, Linear / Logarithmic y) and
     the *Colour scale* tint.
@@ -47,9 +48,10 @@
     and the padlock where the second bar starts - drag to reorder or to link), a table (duration,
     stop costs, planned start / end, predecessors) and a detail panel. The toolbar is two titled
     frames: **Task edit** (add / duplicate / remove / move up / move down as small painted glyphs,
-    `views/icons.py`, their words in the tooltip and the accessible name) and **Zoom**, plus JSON
-    open + save and a per-task Hs-Tp grid of bands one step wide, opened through the same commit
-    path as the panel's *Edit grid...*.
+    `views/icons.py`, their words in the tooltip and the accessible name) and **Zoom**; the plan's
+    file verbs sit in the **Activities** menu (*Open Sequence*, *Save Sequence* - greyed out until a
+    task exists), and every task carries a per-task Hs-Tp grid of bands one step wide, opened through
+    the same commit path as the panel's *Edit grid...*.
   - **The Gantt's axis zooms** (`roadmap.md` §6, done): the hour ruler is pinned *above* the rows and
     the scale runs from *fit* to **10 h across the chart**; `_view_start` moves under a scroll bar,
     `Shift` + wheel, `reveal()`, `Ctrl` + wheel, the **Zoom** frame and `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
@@ -61,10 +63,8 @@
   baseline), the table with its 95 % DKW band and bold P50 / P80 / P90 rows, the summary, the
   monthly diagnostics, named refusals, a coupled pair logged as one joint chain, censored years
   counted, *Export table as...* and *Show graph* (`DowntimeChartDialog`, which writes a curve change
-  or a computed start back through the tab). The **monthly diagnostics frame has its own pair**:
-  *Export table as...* (`monthly_frame`, twelve rows) and *Show graph* -> `DailyChartDialog`, six
-  curves P25 - P90 of every day, its own *Metric* (downtime / waiting / workability) and *Scope*
-  (project / operation), both a lookup - nothing is simulated again.
+  or a computed start back through the tab); the monthly frame has the same pair (`monthly_frame` and
+  `DailyChartDialog` - six P25 - P90 curves of every day, its own *Metric* and *Scope*, both lookups).
 - **One project file** (`models/project.py`, *File* menu in `main_window.py`) - `Project` writes and
   reads one `.mopr`: plain JSON with `PROJECT_VERSION = 1` and the app's name / version / a timestamp,
   the metocean **canonical frame** as CSV text (plus column map and the import's `data_notes`), the
@@ -75,24 +75,19 @@
   *New* / *Open* / *Save* / *Save As* (`Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S`) remember
   `project_path` in the title, and a refusal names the reason and leaves the session untouched.
 - **Application identity** (`resources.py`, `res/`, `tools/build_icons.py`) - one master PNG expanded
-  into the PNG ladder, `.ico`, `.icns`, iconset and Linux `.desktop` by `install_app_icon()`, and
+  into the PNG ladder, `.ico`, `.icns`, iconset and Linux `.desktop` by `install_app_icon()`;
   `ensure_windowed_platform()` so a leftover `QT_QPA_PLATFORM=offscreen` cannot hide the window.
 - **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) -
-  a self-contained *onedir* bundle per platform: `marine_operability.spec` (core as a binary,
-  `res/` as data, icon, Windows version resource, macOS `.app`), `make_release.py` (CMake +
-  Ninja fallback -> PyInstaller -> the bundle's own `--selftest` as a gate -> staging ->
-  zip / tar.gz -> merged `SHA256SUMS.txt`), `build_windows.ps1` / `build_unix.sh`, a Linux
-  `install.sh` (launcher, hicolor icons, desktop entry). The workflow builds
-  `windows-latest` / `ubuntu-22.04` / `macos-15-intel` (Intel-only: the arm64 images refuse
-  this repository; macOS is optional so it cannot block the release) and publishes
-  **v0.1.0** idempotently, with the checksums computed from the uploaded archives.
-  `--version` / `--selftest` answer without Qt, a display or a data file, so an artifact can
-  be checked anywhere.
-- **Tests** (`tests/`) - **395 passed, 0 skipped** (~5 s): the models and their refusals, both
-  analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and
-  **§6.4.4 type 1's group** counted by hand, the timestep guard, the sweep helpers, the DKW band,
-  determinism, the runtime budget), the daily grids, the project document, the bridge against the real
-  DLL, the spline and the gap filler, the tables / exports, the charts, and every GUI tab end to end.
+  one *onedir* bundle per platform: `marine_operability.spec`, `make_release.py` (CMake + Ninja
+  fallback -> PyInstaller -> the bundle's own `--selftest` as a gate -> staging -> zip / tar.gz ->
+  `SHA256SUMS.txt`), `build_windows.ps1` / `build_unix.sh` and a Linux `install.sh`. The workflow
+  builds `windows-latest` / `ubuntu-22.04` / `macos-15-intel` (Intel-only: the arm64 images refuse
+  this repository; macOS is optional) and publishes **v0.1.0** idempotently, checksums from the
+  uploaded archives; `--version` / `--selftest` answer without Qt, a display or a data file.
+- **Tests** (`tests/`) - **396 passed, 0 skipped** (~5 s): the models and their refusals, both analyses,
+  the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and **§6.4.4
+  type 1's group** counted by hand, determinism), the daily grids, the project document, the bridge
+  against the real DLL, the spline and the gap filler, the tables / exports, the charts, every GUI tab.
 - **Real data** - `testfiles/`: the 1979-2013 P9 3-hourly record (102 144 samples), the reference
   `Monthly_*` / `Roses_*` / `Scatter_*.xlsx`, and the NOAA hindcast (183 444 rows, 148 gaps).
 
@@ -112,7 +107,7 @@
 
 - **The linked model is the only core** and the five tabs all work: import, exceedance, Hs / Tp,
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
-- `python -m pytest tests -q` -> **395 passed, 0 skipped** (~5 s);
+- `python -m pytest tests -q` -> **396 passed, 0 skipped** (~5 s);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt`
   (`windows-x64` 74.1 MB, `linux-x64` 109.2 MB, `macos-x64` 61.5 MB). Each hash was

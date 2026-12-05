@@ -95,4 +95,6 @@
 - An empty tool result is a failure, not a fact - retry through another mechanism before
   concluding anything about the files.
 - Headless Qt: `close()` + `deleteLater()` + `processEvents()` on every widget a test builds, or
-  interpreter exit may abort (`0xC0000409`).
+  interpreter exit may abort (`0xC0000409`). The abort is **intermittent on Windows** (also
+  `0xC0000005`) and happens *after* pytest prints `N passed` - a green run can still exit
+  non-zero, so read the summary line, not the exit code.
