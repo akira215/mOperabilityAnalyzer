@@ -2,68 +2,61 @@
 
 ## Current Work Focus
 
-**Packaging: v0.1.0 is built and verified for Windows and Linux** (`releases/v0.1.0/`).
-The app ships as a self-contained *onedir* bundle: Python, Qt, numpy, pandas, the
-C++ `markov` library and `res/` are inside it. **395 tests green.**
+**v0.1.0 is published** (https://github.com/akira215/mOperabilityAnalyzer/releases/tag/v0.1.0):
+`windows-x64.zip`, `linux-x64.tar.gz`, `macos-x64.tar.gz`, `SHA256SUMS.txt`. **395 tests green.**
 
-## Last Session - a self-contained app
+## Last Session - the release actually shipped
 
-- **`gui/app/main.py`** - `--version` / `--selftest` before any window exists;
-  `selftest()` prints version / frozen / `res` folder / artwork count / core library and
-  version, and exits non-zero when the bundle is unusable. `_attach_console()` makes a
-  *windowed* Windows build print into the console of the process that started it
-  (`AttachConsole(-1)` + `CONOUT$`). The Qt imports are **optional** (try/except):
-  without Qt only the window is unavailable, the console answers still work - that is
-  what lets the release gate run on a bare container.
-- **`gui/app/resources.py`** - Qt imported *inside* `icon_sizes()` / `app_icon()` only
-  (module level is Qt-free), so `--selftest` works where `libglib-2.0.so.0` is missing.
-- **`gui/app/bridge/markov_core.py`** - `_search_dirs()` also looks in `sys._MEIPASS`,
-  `_MEIPASS/core` and the frozen executable's folder.
-- **`packaging/`** - `marine_operability.spec` (binaries = the core, datas = `res/`,
-  icon, Windows `VSVersionInfo`, macOS `BUNDLE`, ONEFILE switch, and a hard error when
-  the core is missing), `make_release.py` (CMake + Ninja fallback, PyInstaller,
-  `--selftest` gate, staging with `LICENSE` / `README.txt` / `install.sh`, zip or tar.gz,
-  merged `SHA256SUMS.txt`, build-info), `build_windows.ps1`, `build_unix.sh`,
-  `linux/install.sh`, `README.md`.
-- **`.github/workflows/release.yml`** - windows-latest, ubuntu-22.04, macos-13 and
-  macos-14 build + upload; a `publish` job merges the checksums and runs
-  `gh release create`.
-- **`releases/`** - `README.md`, `v0.1.0/README.md`, `RELEASE_NOTES.md`,
-  `SHA256SUMS.txt`; the archives themselves are git-ignored build output.
-- **Verified** - Windows zip (75.1 MB, `d5ccf353...`) and Linux tar.gz (72.8 MB,
-  `ae209b3c...`) hash to their `SHA256SUMS.txt` lines; both `--selftest` pass from a
-  *relocated* extraction (Linux inside WSL with no Qt libraries at all); `install.sh`
-  installs launcher + 8 icons + desktop entry under a fake `$HOME`; the Windows bundle
-  opens its window and survives 8 s. `python -m pytest tests -q` -> 395 passed.
+- **`macos-13` is retired** - GitHub no longer offers the image, so its jobs queue
+  forever and never start; that (not load) is what stalled two runs for 25+ min.
+  The label is now **`macos-15-intel`**, the supported Intel replacement.
+- **arm64 macOS is unavailable to this repo** - `macos-14`/`macos-15`/`macos-latest`
+  come back as *"The configuration 'macos-14-arm64-us-default' is not supported"*
+  (job cancelled at creation). So the macOS job is **Intel-only**, and Apple silicon
+  runs that build under Rosetta. `optional: true` + `continue-on-error` keeps a bad
+  macOS runner from blocking the Windows/Linux release.
+- **`publish` runs when `build` succeeded** (`always() && needs.build.result == 'success'`),
+  refuses to publish an empty run, and is **idempotent** (`gh release view` ->
+  `gh release upload --clobber`, else `gh release create`).
+- **Checksums are computed in `publish` from the downloaded archives** - the previous
+  merge of the per-artifact `SHA256SUMS.txt` published *this machine's* stale hashes
+  and lost macOS, because that file is committed and every artifact carried a copy at
+  the same relative path (`merge-multiple` overwrites, it does not merge).
+- **Actions bumped to the Node 24 majors** - `checkout@v7`, `setup-python@v7`,
+  `upload-artifact@v7`, `download-artifact@v8`.
+- **Verified end to end** - run `47496636339` green on all three runners; the three
+  published hashes match the downloaded assets byte for byte; the CI Linux tarball
+  extracted in WSL runs `--selftest` (0.1.0, frozen, 10/10 icons, core + model found,
+  `rc=0`).
 
 ## Active Decisions
 
-- **onedir by default** - starts faster and can be inspected; `MARINE_ONEFILE=1` gives
-  the single-file build.
-- **The console answers must never need Qt** - the selftest is the release gate and
-  runs on a container with no `libGL` / `libglib`; a window is the only thing that may
-  require them.
-- **`--selftest` is the gate** - `make_release.py` refuses to package a bundle it
-  cannot run, so a broken artifact never reaches `releases/`.
-- **The core and `res/` travel as PyInstaller data** - `sys._MEIPASS` lookup is what
-  makes the frozen build find them.
+- **`--selftest` is the release gate** - `make_release.py` refuses to package a bundle
+  it cannot run, so a broken artifact never reaches `releases/`.
+- **The console answers must never need Qt** - the gate runs on a container with no
+  `libGL` / `libglib`; only the window may require them.
+- **Publishing must be repeatable** - the tag can be re-pointed and the workflow
+  re-run to add what a missing runner could not build; nothing is created twice.
+- **Release checksums describe the uploaded bytes**, never a working copy.
 - **No binaries in git** - archives are rebuildable; `SHA256SUMS.txt` identifies them.
-- **Shell scripts must be LF** (`.gitattributes`) - a CRLF `build_unix.sh` dies on
-  `set -eu` under `dash`.
+- **Shell scripts must be LF** (`.gitattributes`) - a CRLF `build_unix.sh` dies under `dash`.
 - *(kept)* A session is one `.mopr`; restore order is the dependency order; one source
   of truth per concept; a group is the cluster, not the link.
 
 ## Blockers / Known Limits
 
-- **macOS is CI-only** - PyInstaller cannot cross-compile, so the `.app` cannot be
-  produced (or verified) here; `release.yml` itself has never run.
+- **No arm64 macOS build** - the arm64 images refuse this repository (see above);
+  the `.app` is also unsigned and un-notarised, so first start needs right-click ->
+  Open or `xattr -dr com.apple.quarantine`.
 - **Linux needs a Python with a shared libpython** - Debian's `/usr/bin/python3` fails
   with *"Python shared library ('libpython3.13.so.1.0') was not found"*; `uv python
   install 3.12` (or `pyenv --enable-shared`) is the workaround, documented in
   `packaging/README.md`.
+- **The macOS `.app` has never been launched** - CI only proves it built and that its
+  `--selftest` passed.
 
 ## Next Steps
 
-1. Push the tag and let the workflow produce + verify the macOS artifacts (then fix
-   whatever the runners complain about).
+1. Launch the macOS `.app` on real hardware once one is available (the only unverified
+   platform behaviour).
 2. Module E type 2 (`roadmap.md` §2, figure 6.11) - unchanged, see `progress.md`.

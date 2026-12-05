@@ -77,14 +77,17 @@
 - **Application identity** (`resources.py`, `res/`, `tools/build_icons.py`) - one master PNG expanded
   into the PNG ladder, `.ico`, `.icns`, iconset and Linux `.desktop` by `install_app_icon()`, and
   `ensure_windowed_platform()` so a leftover `QT_QPA_PLATFORM=offscreen` cannot hide the window.
-- **Packaged release** (`packaging/`, `releases/`) - a self-contained *onedir* bundle
-  per platform: `marine_operability.spec` (core as a binary, `res/` as data, icon,
-  Windows version resource, macOS `.app`), `make_release.py` (CMake + Ninja fallback ->
-  PyInstaller -> the bundle's own `--selftest` as a gate -> staging -> zip / tar.gz ->
-  merged `SHA256SUMS.txt`), `build_windows.ps1` / `build_unix.sh`, a Linux `install.sh`
-  (launcher, hicolor icons, desktop entry) and `.github/workflows/release.yml` for the
-  macOS artifacts. `--version` / `--selftest` answer without Qt, a display or a data
-  file, so an artifact can be checked anywhere.
+- **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) -
+  a self-contained *onedir* bundle per platform: `marine_operability.spec` (core as a binary,
+  `res/` as data, icon, Windows version resource, macOS `.app`), `make_release.py` (CMake +
+  Ninja fallback -> PyInstaller -> the bundle's own `--selftest` as a gate -> staging ->
+  zip / tar.gz -> merged `SHA256SUMS.txt`), `build_windows.ps1` / `build_unix.sh`, a Linux
+  `install.sh` (launcher, hicolor icons, desktop entry). The workflow builds
+  `windows-latest` / `ubuntu-22.04` / `macos-15-intel` (Intel-only: the arm64 images refuse
+  this repository; macOS is optional so it cannot block the release) and publishes
+  **v0.1.0** idempotently, with the checksums computed from the uploaded archives.
+  `--version` / `--selftest` answer without Qt, a display or a data file, so an artifact can
+  be checked anywhere.
 - **Tests** (`tests/`) - **395 passed, 0 skipped** (~5 s): the models and their refusals, both
   analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and
   **§6.4.4 type 1's group** counted by hand, the timestep guard, the sweep helpers, the DKW band,
@@ -111,10 +114,11 @@
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
 - `python -m pytest tests -q` -> **395 passed, 0 skipped** (~5 s);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
-- **Two artifacts are verified and waiting in `releases/v0.1.0/`**: the Windows zip and the
-  Linux tar.gz, both self-contained, both hash to `SHA256SUMS.txt` and both pass
-  `--selftest` after being unpacked somewhere else. The macOS `.app` needs a Mac, so it
-  comes from the workflow.
+- **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt`
+  (`windows-x64` 74.1 MB, `linux-x64` 109.2 MB, `macos-x64` 61.5 MB). Each hash was
+  re-computed from the downloaded asset and matches; the CI Linux tarball, unpacked in
+  WSL, runs `--selftest` with `rc=0` (0.1.0, frozen, 10/10 icons, core + model found).
+  The macOS `.app` has never been launched, only built.
 - **A session is one `.mopr`**: *File > Save project* writes the record, the plan and the downtime
   run together, and *Open project* restores all five tabs without simulating anything.
 - **Both case studies are checked by tools**: `check_case_study_ch7.py` reproduces tables 7.1 / 7.3
