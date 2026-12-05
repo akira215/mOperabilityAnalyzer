@@ -82,8 +82,9 @@ libraries.
 ## Notes
 
 - **macOS is built by CI, not here.** PyInstaller cannot cross-compile, so the
-  `.app` comes from `.github/workflows/release.yml` on `macos-13` (Intel). The
-  arm64 images (`macos-14`, `macos-15`) refuse this repository - "The
+  `.app` comes from `.github/workflows/release.yml` on `macos-15-intel` (Intel;
+  `macos-13` is retired and its jobs queue forever). The arm64 images
+  (`macos-14`, `macos-15`, `macos-latest`) refuse this repository - "The
   configuration 'macos-14-arm64-us-default' is not supported" - so the job is
   Intel-only and optional (a slow macOS queue must not hold back a release), and
   Apple silicon runs the Intel build under Rosetta. The bundle is not signed or
