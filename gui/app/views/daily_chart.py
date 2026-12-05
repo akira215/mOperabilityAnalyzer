@@ -239,10 +239,15 @@ class DailyChartDialog(QDialog):
     def refresh(self) -> None:
         """Re-read the tab: its scopes first, then the curves of the chosen pair."""
         self._sync_scopes()
-        self.set_curves(self.tab.daily_curves(self.metric(), self.scope()))
+        self.set_curves(self.tab.daily_curves(self.metric_name(), self.scope()))
 
-    def metric(self) -> str:
-        """The metric the *Metric* combo names."""
+    def metric_name(self) -> str:
+        """The metric the *Metric* combo names.
+
+        Not ``metric``: that is a ``QPaintDevice`` virtual, which Qt calls with
+        the device metric it wants while painting the window, so an override of
+        that name raises a ``TypeError`` the first time the dialog is drawn.
+        """
         index = self.metric_combo.currentIndex()
         return METRICS[index] if 0 <= index < len(METRICS) else METRICS[0]
 

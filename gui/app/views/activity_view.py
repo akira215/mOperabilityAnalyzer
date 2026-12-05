@@ -21,8 +21,9 @@ point of the exercise.
 
 The plan's own file verbs are in the **Activities** menu beside *File* and
 *Metocean data* (*Open Sequence*, *Save Sequence*): the tab holds the tasks, the menu
-holds what is done with the file, and ``sequenceChanged`` tells the window whether
-there is a plan to write.
+holds what is done with the file, ``sequenceChanged`` tells the window whether there
+is a plan to write, and ``sequenceOpened`` tells it a plan file was just read - which
+is how the tab comes to the front when the user asks for a sequence from the menu.
 """
 from __future__ import annotations
 
@@ -88,6 +89,11 @@ class ActivityView(QWidget):
     #: removed, moved or linked, a plan opened, a project restored or emptied - so
     #: the window's menu can follow "does the tab hold a plan".
     sequenceChanged = Signal(object)  # emits the TaskSequence now on the tab
+
+    #: Emitted once a plan file has been read into the three views - ``_open_plan``
+    #: only, because a task added by hand or a project restored is no file being
+    #: opened - so the window can bring the tab that shows it to the front.
+    sequenceOpened = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -539,7 +545,9 @@ class ActivityView(QWidget):
         """*Open Sequence*: read a JSON plan into all three views.
 
         The tab carries no *Open plan...* button any more: the file dialog is the
-        same one, reached from the menu bar beside *Metocean data*.
+        same one, reached from the menu bar beside *Metocean data*. A plan that is
+        read comes to the front of the window as well (``sequenceOpened``): the tab
+        is what the user asked the file for.
         """
         self._open_plan()
 
@@ -557,6 +565,10 @@ class ActivityView(QWidget):
             QMessageBox.warning(self, "Cannot open plan", str(exc))
             return
         self.set_sequence(sequence, message=f"Opened {Path(path).name}.")
+        # The plan is on all three views by now, so the loaded file is announced -
+        # the window brings this tab forward with it, since a user who opens a
+        # sequence from the menu asked to look at one.
+        self.sequenceOpened.emit()
 
     def _save_plan(self) -> None:
         path, _ = QFileDialog.getSaveFileName(

@@ -61,6 +61,9 @@ MAX_RUNS_PER_DAY = 24
 #: Runs a day the tab proposes: one start, at 00:00.
 DEFAULT_RUNS_PER_DAY = 1
 
+#: Timestep of a run: one hour, the interval a record is usually read on.
+DEFAULT_STEP_MINUTES = MINUTES_PER_DAY // 24
+
 #: Headers of the monthly diagnostics of one operation, in the order the tab prints
 #: them (the export writes them too, so the file and the table cannot drift apart).
 MONTHLY_HEADERS = (
@@ -79,6 +82,27 @@ class LinkedModelError(ValueError):
     """
 
 
+@dataclass
+class SimulationSettings:
+    """What one simulation simulates and how often it starts.
+
+    The four controls a run is made with, in one place: the duration in years,
+    the timestep in minutes, whether the operations are linked (section 6.3) and
+    how many runs a day the start-date sweep computes. The Downtime tab holds one
+    of these, the Simulation menu's settings dialog edits it and *Run Simulation*
+    runs it, so the tab, the dialog and the menu cannot drift apart.
+    """
+
+    #: Simulated years per run, which is also the number of samples.
+    years: int = DEFAULT_YEARS
+    #: Length of one timestep, in minutes.
+    step_minutes: int = DEFAULT_STEP_MINUTES
+    #: Section 6.3's links when true, the independent baseline when false.
+    linked: bool = True
+    #: Runs a day of the start-date sweep: 1 (00:00) ... 24 (one every hour).
+    runs_per_day: int = DEFAULT_RUNS_PER_DAY
+
+
 def supported_step(minutes: float) -> int:
     """The timestep nearest ``minutes`` that a day can be cut into.
 
@@ -88,7 +112,7 @@ def supported_step(minutes: float) -> int:
     """
     minutes = float(minutes)
     if not np.isfinite(minutes) or minutes < 1.0:
-        return MINUTES_PER_DAY // 24
+        return DEFAULT_STEP_MINUTES
     target = min(max(minutes, 1.0), float(MINUTES_PER_DAY))
     divisors = [step for step in range(1, MINUTES_PER_DAY + 1)
                 if MINUTES_PER_DAY % step == 0]
@@ -99,7 +123,7 @@ def timestep_minutes(series) -> int:
     """The timestep that suits a series: its own interval, as a step of the core."""
     interval = series.sampling_interval if series is not None else None
     if interval is None:
-        return MINUTES_PER_DAY // 24
+        return DEFAULT_STEP_MINUTES
     return supported_step(interval.total_seconds() / 60.0)
 
 

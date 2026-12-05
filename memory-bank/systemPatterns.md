@@ -18,7 +18,8 @@ Layered, with the heavy computation isolated from the UI:
   `project` (`Project`, `PROJECT_VERSION = 1`, `FILE_SUFFIX` - the `.mopr` document).
 - **Analysis** (`gui/app/analysis/`) - `workable_mask` + `estimate_markov` (NumPy reference), `linked`
   (inputs, refusals, sweep helpers, downtime table, monthly frame), `daily` (the day x year grids and
-  the P25 - P90 curves), `monthly_exceedance`, `hstp`, `schedule`, `exceedance`.
+  the P25 - P90 curves), `staleness` (the `RunSnapshot` of a run and what moved since),
+  `monthly_exceedance`, `hstp`, `schedule`, `exceedance`.
 - **Bridge** (`bridge/markov_core.py`) - locates and calls the library; one `MarkovModel` per prepared
   sequence. **Core** (`core/`) - C++17, plain C ABI: `model.cpp` estimates, `simulate.cpp` walks
   (`walk_pair` for a coupled pair), `api.cpp` the ABI and the ECDF, `selftest.cpp` the assertions.
@@ -26,107 +27,102 @@ Layered, with the heavy computation isolated from the UI:
 
 ## Key Technical Decisions
 
-- **Heavy compute in C++, thin GUI**: one portable shared library with a plain C ABI (no `__stdcall` /
-  `__declspec`), CMake, PIC, an assertion self-test; `ctypes` with `argtypes` / `restype`;
-  `std::mt19937` seeded by the caller (0 = `random_device`), so a run is repeatable.
-- **The core is the linked model of §6.3 and §6.4.3, and it estimates as well as simulates**:
+- **Heavy compute in C++, thin GUI**: one portable shared library with a plain C ABI, CMake, PIC, an
+  assertion self-test; `ctypes` with `argtypes` / `restype`, `std::mt19937` seeded by the caller
+  (0 = `random_device`), so a run is repeatable.
+- **The core is the linked model of §6.3 / §6.4.3, and it estimates as well as simulates**:
   `markov_prepare` counts the monthly chains, equation 6.1's cross-transitions, the `D` distribution of
-  every ancestor pair and every coupled pair's joint chain; `markov_run` walks one year per sample - the
-  first operation from its own chain, the rest the timestep after their predecessor, forced workable
-  until the influence deadline, then from the predecessor's cross-transition and their own `P01` /
-  `P01` / `P11`, forced workable until the influence deadline; immutable, so all 365 starts are cheap.
+  every ancestor pair and every couple's joint chain; `markov_run` walks one year per sample - the first
+  operation from its own chain, the rest the timestep after their predecessor until the influence
+  deadline, then from its cross-transition and their `P01` / `P11`.
 - **An influence period is a deadline in project time** (`finish + D`, the latest of the overlapping
   periods), not a countdown of the successor - step 6 of figure 6.6.
 - **A coupled pair is one joint chain** (§6.4.3): state `2 * first + second` over `[0 0] [0 1] [1 0]
-  [1 1]` (table 6.1), counted per month from the record's own rows and walked by `walk_pair` - it
-  advances only in `[1 1]`, a stop rolls both back, and the wait is charged to the **first** operation;
-  a pair whose `[1 1]` never occurs (`-5`), a continuous member or a chain of three (`-6`) is refused.
+  [1 1]` (table 6.1), counted per month, walked by `walk_pair` - it advances only in `[1 1]`, a stop
+  rolls both back and the wait is charged to the **first**; `-5` / `-6` refuse what cannot be chained.
 - **A group that starts together is one operation** (§6.4.4, type 1): `TaskSequence.parallel_groups()`
-  reads the `START_TO_START` clusters (union-find, so authoring order and direction do not matter),
-  `combine_limits` merges the members into one `Activity` (lowest wind / current, workable only where
-  every member is, one common duration and mode) and `chain_operations` walks that chain through the
-  same estimator; its one predecessor is the single link a member carries that is not start-to-start.
-- **One year is one sample on a fixed 365-day template** (non-leap), so a start date is a step index;
-  a year that cannot finish inside ten is censored (`NaN`), counted and left out of the ECDF, because a
-  band around an invented tail would be a lie.
+  reads the `START_TO_START` clusters (union-find), `combine_limits` merges the members into one
+  `Activity` (lowest wind / current, one duration and mode), `chain_operations` walks that chain.
+- **One year is one sample on a fixed 365-day template** (non-leap), so a start is a step index; a year
+  that cannot finish inside ten is censored (`NaN`), counted and out of the ECDF - never a guessed tail.
 - **A start-date sweep is many runs of one model, cached in the view** (`downtime_view._sweep`):
-  `sweep_hours` spaces `runs` starts over the day and `sweep_starts` takes every day of `year_days()`,
-  each start one `MarkovCore.run` kept in `_results` under `(month, day, hour)`, so the calendar and
-  hour combo are lookups; `downtime_chart` writes back through `tab.set_start(date, hour)`, which
-  refuses a start the sweep did not run.
+  `sweep_hours` spaces `runs` starts over the day, `sweep_starts` takes every day of `year_days()`, and
+  each start is one `MarkovCore.run` in `_results` under `(month, day, hour)`, so the calendar and the
+  hour combo are lookups; *Run Simulation* sweeps `tab.settings`, `_sweep(runs)` takes the count.
 - **The table is the empirical distribution, the band is DKW**: `markov_ecdf_table` walks one row per
-  `step_hours` up to the first row above the largest sample (`F = 1`) and clamps
-  `F ± sqrt(ln(2/alpha) / n)` into `[0, 1]` (equation 4.3; Massart's `2n` form on request); the
-  percentiles invert that band instead of guessing.
+  `step_hours` to the first above the largest sample, with `F ± sqrt(ln(2/alpha) / n)` clamped to [0, 1].
 - **The CSV layout is data**: `CsvLayout(header_row, first_data_row)` is chosen from the first 10 lines
-  and stored per path; the names come from the header line separately, so a preamble, a units line or
-  a narrow header parses. Columns are **user-bound** (`column_map`; detection only seeds the
-  dropdowns), one sentinel `NOT_AVAILABLE`, only `timestamp` mandatory.
-- **A gap is filled on the record's own step, by two methods, with no limit**: up to `SMALL_GAP_HOURS`
-  (24) by a not-a-knot spline clipped into the bracket of the measured ends; wider from the record's
-  **other years at the same day and hour**; a hole no other year covers is a ramp.
-- **Derived records are view switches, not second series**: `self._fill_gaps` / `self._hourly` rebuild
-  them inside the one refresh path, so a re-bind or a deletion cannot leave a stale copy; nothing is
-  written to disk and an invented sample always says so (`warning`, status count, `_filled` / `_h`).
-  The three editing buttons sit in one *Edit* frame beside the mapping, greyed with their reason.
-- **Every deletion is the same deletion**: `_excluded_rows` (positions in the parsed frame) is the
-  single way a row leaves the record - a context-menu selection, or *Remove Negatives* over
-  `MetoceanSeries.negative_mask()` - so *Restore deleted row(s)* is always the way back, and
-  `_interpolated_view_reason()` is the single refusal while an interpolated record is on screen.
+  and stored per path, the names come from the header line separately, and the columns are **user-bound**
+  (`column_map`; detection only seeds the dropdowns).
+- **A gap is filled on the record's own step, by two methods**: up to `SMALL_GAP_HOURS` (24) by a clipped
+  not-a-knot spline, wider from the same day and hour of **other years**; a hole they miss is a ramp.
+- **The record on screen is a derivation of the one parsed frame**: `_fill_gaps` / `_hourly` rebuild it
+  in the tab's one refresh path and `_excluded_rows` is the only way a row leaves (`uiPatterns.md`).
 - **Model/view for anything large**: the preview, the range table and the Hs-Tp table are
-  `QAbstractTableModels` over numpy arrays, so the cost is per *visible* cell, and look / weight come
-  from model roles - never per-cell styling - so a test can assert the appearance.
+  `QAbstractTableModels` over numpy arrays - cost per *visible* cell, look and weight from model roles
+  (never per-cell styling), so a test can assert the appearance; look lives in `range_table` / `heat`.
 - **One CSV writer**: `save_series_csv` / `hstp_frame` / `exceedance_frame` / `downtime_frame` /
-  `monthly_frame` all go through `write_csv_frame` (UTF-8, no index, `OSError` ->
-  `MetoceanFormatError`), canonical headers, proposed beside `source_path`, timestamps never re-based.
+  `monthly_frame` go through `write_csv_frame` (UTF-8, no index, `OSError` -> `MetoceanFormatError`).
 - **One band convention for every table**: edges from 0 by the step to the first edge at or above the
-  observed maximum, a sample **on** an edge going up, the last band closed, negatives clamped, edges
-  rounded to six decimals; `analysis/exceedance.py` owns it, `HsTpTable` shares the lookup.
-- **An axis is a run of bands one step wide, and a table stores one centre per cell**:
-  `band_edges(low, high, step)` stops at the first edge at or above `high`, `band_centres(edges)` is the
-  middle of each band (a task reloads identically), `band_indices` is the clamped `searchsorted` lookup.
-- **A table's look is one module** (view detail: `uiPatterns.md`, read on demand): `range_table` /
-  `heat` own the rule, the delegates and the ramp; the headers, chart axes and glyphs live there.
-- **Exceedance is a per-month band frequency**: shares per band and month, plus the record's total in
-  the last column (so `Year` is sample-weighted); non-finite samples are excluded and reported as
-  `ignored`; `exceeding_percentages()` sums a row top-down, so an empty month stays NaN.
-- **A plan is one sequence, three views**: `TaskSequence` is the only owner (`Activity` carries a
-  `uid`, an `ExecutionMode` and uid-keyed `links`, a cycle refused *before* anything is mutated); the
-  table, the Gantt and the detail panel read it, and `LinkKind.label` is the only wording for a relation.
-- **The Gantt axis is planned elapsed hours**: `planned_schedule` walks `topological_order()` - a
-  fan-in starts at the latest predecessor, each link kind offsets by the right end, a coupled pair is
-  forced to touch (`coupled_gaps()` names those left apart). A bar is a plan: no weather, no stop costs.
+  observed maximum, a sample **on** an edge going up, the last band closed, six decimals; a table stores
+  one centre per band (`band_edges` / `band_centres` / `band_indices`), `exceedance.py` owns it.
+- **Exceedance is a per-month band frequency**: shares per band and month plus the record's total in the
+  last column (so `Year` is sample-weighted); `exceeding_percentages()` sums a row top-down (NaN month).
+- **A plan is one sequence, three views**: `TaskSequence` is the only owner (`Activity` carries a `uid`,
+  an `ExecutionMode` and uid-keyed `links`, a cycle refused *before* any mutation); `LinkKind.label` speaks.
+- **The Gantt axis is planned elapsed hours**: `planned_schedule` walks `topological_order()` - a fan-in
+  at the latest predecessor, offsets by the right end, a coupled pair touching; no weather, no costs.
 - **Every tab follows the import through a signal**: `ImportView.seriesLoaded` reaches the status bar,
   both analysis views and the menu bar's two record-dependent actions (`_sync_metocean_actions`, the
-  one owner of that enable state - "no data" is `series is None`, never "a path is typed");
-  `MainWindow._on_tab_changed` resolves tabs with `indexOf(...)`; deleted rows live in
-  `_excluded_rows` and never touch the file.
+  one owner of that enable state - "no data" is `series is None`, never "a path is typed"), and
+  `MainWindow._on_tab_changed` resolves tabs with `indexOf(...)`; deleted rows never touch the file.
 - **A tab that owns a document says so through a signal too**: `ActivityView.sequenceChanged`
-  (emitting the `TaskSequence`) is emitted by `_reload_sequence()`, the single path of every
-  structural change (add / duplicate / remove / move / link, `set_sequence`, `set_project`), and
-  `MainWindow._sync_activity_actions` is its one owner, greying *Save Sequence* while
-  `len(sequence) == 0`; *Open Sequence* never greys - it is how a plan is chosen.
-- **The file's verbs are in the menu bar, the record / plan and their edits in the tab**:
-  `&Metocean data` and `&Activities` (both right after `&File`) hold *Import Data* / *Headers & data
-  rows* / *Save Metocean data* and *Open Sequence* / *Save Sequence* - thin public wrappers
-  (`import_data` / `choose_layout` / `save_table`, `open_sequence` / `save_sequence`) over the
-  private handlers, so neither tab carries a file button and `import_view.path_edit` is
-  **read-only** (``setText`` still works in tests).
-- **The downtime graph is a view of the tab**: `DowntimeChartDialog` owns no run and no table -
-  `set_curve_index` re-reads `_result`, its date / hour controls write through `set_start(...)` to a
-  start the sweep already computed, and a refused run or a new plan **closes** it.
+  (emitting the `TaskSequence`) is emitted by `_reload_sequence()`, the single path of every structural
+  change (add / duplicate / remove / move / link, `set_sequence`, `set_project`), and
+  `MainWindow._sync_activity_actions` greys *Save Sequence* while `len(sequence) == 0`; *Open
+  Sequence* never greys - it is how a plan is chosen.
+- **A file that is opened brings its tab to the front**: `ActivityView.sequenceOpened` is emitted by
+  `_open_plan()` **only** - after `set_sequence()` filled the three views, and only when a path was read
+  - so a cancelled dialog, a refused file or a restored project leaves the page alone (`set_project`
+  still lands on tab 1); `MainWindow._show_activity_tab` answers it, as do both Simulation slots.
+  `ImportView.recordShown` is the same rule for the **Metocean data** menu: emitted by the three
+  wrappers only (`import_data` / `choose_layout` after `_browse` / `_on_choose_layout` / `_load` report
+  a record was built, `save_table` once `_save_table` wrote a file), never by a rebind, a gap fill, a
+  resample or `set_series`; `MainWindow._show_metocean_tab` answers it.
+- **The file verbs and the run verbs live in the menu bar, the edits in the tabs**: `&Metocean data`
+  and `&Activities` (both right after `&File`) wrap the private handlers of the two document tabs
+  (`import_data` / `choose_layout` / `save_table`, `open_sequence` / `save_sequence`), so neither tab
+  carries a file button and `import_view.path_edit` is **read-only**; `&Simulation` holds *Settings...*
+  (`DowntimeView.settings`, the single answer to "what would a run be") and *Run Simulation*, whose
+  enable state `_sync_simulation_actions` owns on `seriesLoaded` and `sequenceChanged`. Detail:
+  `uiPatterns.md`.
+- **The run's settings are one dataclass edited through one dialog**: `DowntimeView.settings` is a
+  `SimulationSettings` (`linked.py`: years, step_minutes, linked, runs_per_day) and
+  `edit_simulation_settings()` edits it through `SimulationSettingsDialog` (accepted writes it back,
+  cancelled changes nothing); `set_inputs` / `set_run` fill the step from the record's interval and the
+  whole block from a project file. Both menu slots switch to `downtime_view` first - that is the page
+  the run shows on.
+- **A run stays on screen, and a strip above the table says what moved** (`analysis/staleness.py`):
+  `RunSnapshot` (a `settings` copy, the record + a `series_digest` of the four columns the model reads,
+  `{uid: Activity.to_dict()}`) is taken at the end of every sweep and of every `set_run`; `changes(...)`
+  returns one line per difference, settings -> record -> plan (`"simulated years 1000 -> 500"`,
+  `'task "A": maximum wind 20 -> 25 m/s'`). `set_inputs` keeps the table and its graph and only refreshes
+  the amber strip (which carries its own *Run Simulation*); task **ordering** is not a change, and a
+  record is compared by identity first, then by digest.
+- **The downtime graph is a view of the tab**: `DowntimeChartDialog` owns no run - `set_curve_index`
+  re-reads `_result`, its date / hour controls write through `set_start(...)` to a start the sweep
+  computed, and a refused run **closes** it while another plan leaves it open (the strip says so).
 - **The daily graph and the monthly frame are views too**: `analysis/daily.py` builds a `(day, year)`
-  grid - `sweep_grid` from the runs of the hour on screen, `record_grid` from the hindcast's workable
-  mask by one `np.bincount` over `day * years + year` - and takes the P25 - P90 across a day's years,
-  so the dialog's combos are lookups and 29 February has no row; the monthly table reuses `monthly_frame()`.
+  grid (`sweep_grid` from the runs of the hour on screen, `record_grid` from the record's workable mask
+  by one `np.bincount`) and takes the P25 - P90 across a day's years, so the combos are lookups and
+  29 February has no row; the monthly table reuses `monthly_frame()`.
 - **A session is one document, and only the window knows all three tabs**: `MainWindow.project()`
-  gathers (`import_view.series`, `activity_view.sequence`, `downtime_view.run_state()`, `data_notes()`),
-  `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`), and
-  the file carries no cache - canonical frame with its map and notes, `TaskSequence.to_dict()`, the
-  run's controls and ECDF rows (`null` when absent). Nothing simulates on load; bad versions refused.
+  gathers (`import_view.series`, `activity_view.sequence`, `downtime_view.run_state()`, `data_notes()`)
+  and `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`); the
+  file carries no cache, only the frame with its map and notes, the sequence and the run. No simulation
+  on load, bad versions refused.
 - **Identity is installed once by the application**: `install_app_icon(app)` before the first window
-  (name, icon, `setDesktopFileName("marine-operability")`, Windows AppUserModelID); `resource_dir()`
-  locates `res/` (`MARINE_RES_DIR`, `sys._MEIPASS`, the module's parents, the exe's directory), and
+  (name, icon, desktop file name, Windows AppUserModelID); `resource_dir()` finds `res/` and
   `ensure_windowed_platform()` drops a stale headless `QT_QPA_PLATFORM`.
 
 ## Component Relationships
@@ -138,26 +134,23 @@ Layered, with the heavy computation isolated from the UI:
   `metocean` (`MetoceanSeries`, `CsvLayout`, `interp_spline`, `find_gaps` / `fill_gaps`,
   `resample_hourly`), `activity` (`Activity`, `HsTpTable`, `LinkKind`, `band_*`), `sequence`
   (`TaskSequence`, `SEQUENCE_VERSION = 1`), `project` (`Project.save` / `.load` -> `ProjectFormatError`).
-- `gui/app/analysis/` - `operability`, `linked` (`linked_inputs`, `unsupported_links` /
-  `unsupported_couplings`, `year_days` / `sweep_hours` / `sweep_starts` / `hours_label` /
-  `date_label`, `downtime_table`, `downtime_frame`, `monthly_frame`, `timestep_minutes`), `daily`,
-  `exceedance`, `hstp`, `schedule`.
-- `gui/app/views/` - `import_view`, `exceedance_view`, `hstp_view`, `activity_view`, `downtime_view`
-  (+ `downtime_chart`, `daily_chart`, `sweep_dialog`), `main_window`, with the shared `range_table` /
-  `heat`; `resources.py` + `res/` + `tools/build_icons.py` - identity and icons; `docs/` and
-  `testfiles/` - git-ignored reference.
+- `gui/app/analysis/` - `operability`, `linked` (`linked_inputs`, `unsupported_*`, `year_days` /
+  `sweep_hours` / `sweep_starts` / `hours_label` / `date_label`, `downtime_table` / `downtime_frame`,
+  `monthly_frame`, `timestep_minutes`, `SimulationSettings`), `staleness` (`RunSnapshot`, `take`,
+  `changes`, `series_digest`), `daily`, `exceedance`, `hstp`, `schedule`.
+- `gui/app/views/` - the five tabs (+ `downtime_chart`, `daily_chart`, `simulation_settings_dialog`),
+  `main_window`, the shared `range_table` / `heat`; `resources.py` + `res/` + `tools/build_icons.py`;
+  `docs/` and `testfiles/` are git-ignored reference.
 
 ## Critical Implementation Paths
 
 1. **Identity** - `install_app_icon(app)` right after the `QApplication`, then the tabs.
 2. **Ingestion** - the file's first lines, the user's `CsvLayout`, the column names, seeded dropdowns,
    then a load with the explicit `column_map` (`NOT_AVAILABLE` -> `None` arrays plus warnings).
-3. **Validation** - constant interval, gaps, NaN, ordering; then `seriesLoaded`, with gap filling and
-   resampling rebuilding the series as view switches.
+3. **Validation** - interval, gaps, NaN, ordering; `seriesLoaded`; gap filling and resampling re-derive.
 4. **Analyses** - `monthly_exceedance` per variable and step, `hs_tp_table` for the two steps.
 5. **Activity model** - each task's grid, limits, hours and mode; one `TaskSequence` with uid links;
    then `workable_mask` (skipping unavailable variables), the monthly chains and the coupled flags.
 6. **Computation** - the core samples the states, enforces persistency (jointly for a pair) and
-   aggregates the monthly working / waiting statistics.
-7. **Results** - `downtime_table` / `DowntimeTable.at()`, the DKW band, the two CSV exports
-   (`downtime_frame`, `monthly_frame`) and the two graphs.
+   aggregates the monthly working / waiting statistics; `downtime_table` adds the DKW band.
+7. **Results** - the table / its 95 % band, the two CSV exports and the two graphs.

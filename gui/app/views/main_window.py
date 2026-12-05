@@ -10,9 +10,21 @@ window is the only object that has to know all three of them at once.
 The metocean file's own verbs are in the **Metocean data** menu beside *File*
 (*Import Data*, *Headers & data rows*, *Save Metocean data*): the tab holds the
 record and the edits, the menu holds what is done with the file, and the two
-actions that need a record follow ``ImportView.seriesLoaded``. The plan's verbs are
-in the **Activities** menu in the same way (*Open Sequence*, *Save Sequence*), and
-*Save Sequence* follows ``ActivityView.sequenceChanged``.
+actions that need a record follow ``ImportView.seriesLoaded``. Each of the three
+brings tab 1 forward once it has done its work (``ImportView.recordShown``),
+because that is the only page the record is shown on - a cancelled dialog leaves
+the current page alone, exactly like *Open Sequence* below. The plan's verbs are
+in the **Activities** menu in the same way (*Open Sequence*, *Save Sequence*),
+*Save Sequence* follows ``ActivityView.sequenceChanged``, and *Open Sequence* follows
+``ActivityView.sequenceOpened`` to bring tab 4 forward as soon as the plan is loaded.
+
+The run's verbs are in the **Simulation** menu beside *Activities*: *Simulation
+Settings* edits the years, the timestep, the linked mode and the runs a day the
+next run uses (:class:`~app.views.downtime_view.DowntimeView`'s own settings), and
+*Run Simulation* sweeps the year with them - the same sweep the Downtime tab's old
+*Run* button made. Both bring tab 5 forward, because that is where the run shows,
+and *Run Simulation* follows ``seriesLoaded`` and ``sequenceChanged`` together: it
+needs both a record and a plan.
 """
 from __future__ import annotations
 
@@ -63,8 +75,19 @@ class MainWindow(QMainWindow):
         # The file actions in the menu bar need a record, so they follow the same
         # signal every tab follows (see _sync_metocean_actions).
         self.import_view.seriesLoaded.connect(self._sync_metocean_actions)
+        # A metocean file that was read or written from the menu belongs on tab 1:
+        # the three items announce it, so the page showing the record comes forward
+        # (see _show_metocean_tab).
+        self.import_view.recordShown.connect(self._show_metocean_tab)
         # ... and *Save Sequence* needs a task, so it follows the plan the same way.
         self.activity_view.sequenceChanged.connect(self._sync_activity_actions)
+        # ... and *Run Simulation* needs both a record and a plan, so it follows the
+        # record and the plan (see _sync_simulation_actions).
+        self.import_view.seriesLoaded.connect(self._sync_simulation_actions)
+        self.activity_view.sequenceChanged.connect(self._sync_simulation_actions)
+        # A plan read from the menu is a plan to look at: the tab that shows it comes
+        # to the front once the file is on it.
+        self.activity_view.sequenceOpened.connect(self._show_activity_tab)
         # Both analysis tabs follow the preview: they analyse the edited series.
         self.import_view.seriesLoaded.connect(self.exceedance_view.set_series)
         self.import_view.seriesLoaded.connect(self.hstp_view.set_series)
@@ -108,6 +131,19 @@ class MainWindow(QMainWindow):
         self.headers_action.setEnabled(has_data)
         self.save_data_action.setEnabled(has_data)
 
+    def _show_metocean_tab(self) -> None:
+        """A **Metocean data** verb that did its work brings tab 1 forward.
+
+        *Import Data* and *Headers & data rows* put a record on the tab, and *Save
+        Metocean data* wrote the table that is on it, so the page the record lives on
+        is the one to look at - the import may well have been started from tab 5.
+        ``ImportView.recordShown`` is emitted only when one of the three actually
+        loaded or wrote something, so a cancelled dialog or a refused file leaves the
+        current page alone, exactly like *Open Sequence*. Resolved by widget, so
+        inserting a tab cannot move it there.
+        """
+        self.tabs.setCurrentWidget(self.import_view)
+
     def _sync_activity_actions(self, sequence) -> None:
         """*Save Sequence* needs a task: an empty tab has nothing to write.
 
@@ -117,6 +153,48 @@ class MainWindow(QMainWindow):
         *Open Sequence* stays available: it is how a plan is chosen.
         """
         self.save_sequence_action.setEnabled(bool(len(sequence)))
+
+    def _show_activity_tab(self) -> None:
+        """*Open Sequence* brings the Activities tab forward once the plan is loaded.
+
+        The menu verb loads a whole plan - Gantt, table and detail panel - and tab 4
+        is the only place it is shown, so staying on whichever page the user happened
+        to be on would hide the file they just asked for. Resolved by widget, so
+        inserting a tab cannot move it there; a cancelled dialog or a refused file
+        emits nothing and leaves the current page alone.
+        """
+        self.tabs.setCurrentWidget(self.activity_view)
+
+    def _sync_simulation_actions(self, *_payload) -> None:
+        """*Run Simulation* needs a record and a plan: either one alone is nothing.
+
+        ``seriesLoaded`` and ``sequenceChanged`` already announce every load, every
+        structural change and every emptied window, so the menu cannot claim a run
+        the tab would refuse. *Simulation Settings* stays available: it is how the
+        next run is chosen, and it needs neither file.
+        """
+        self.run_simulation_action.setEnabled(
+            self.import_view.series is not None
+            and len(self.activity_view.sequence) > 0
+        )
+
+    def show_simulation_settings(self) -> bool:
+        """*Simulation > Simulation Settings*: tab 5 first, then the dialog over it.
+
+        The tab is asked for the dialog, because the settings it edits are the tab's
+        own; the menu only brings the page the settings belong to to the front.
+        """
+        self.tabs.setCurrentWidget(self.downtime_view)
+        return self.downtime_view.edit_simulation_settings()
+
+    def run_simulation(self) -> bool:
+        """*Simulation > Run Simulation*: tab 5 first, then the sweep itself.
+
+        The same sweep the tab's old *Run* button made, and it shows on the same
+        page, so the page comes forward before the progress dialog opens over it.
+        """
+        self.tabs.setCurrentWidget(self.downtime_view)
+        return self.downtime_view.run_simulation()
 
     def _on_tab_changed(self, index: int) -> None:
         # Looked up by widget, so inserting a tab cannot silently break the refresh.
@@ -128,7 +206,8 @@ class MainWindow(QMainWindow):
     # -- the project file (roadmap §5) --------------------------------------
 
     def _build_menus(self) -> None:
-        """The File menu (one document), the Metocean data menu (one CSV) and Activities."""
+        """The File menu (one document), the Metocean data menu (one CSV), the
+        Activities menu (one plan) and the Simulation menu (one run)."""
         file_menu = self.menuBar().addMenu("&File")
         new_action = file_menu.addAction("&New project", self.new_project)
         new_action.setShortcut(QKeySequence.StandardKey.New)
@@ -178,7 +257,7 @@ class MainWindow(QMainWindow):
             "&Open Sequence", self.activity_view.open_sequence
         )
         self.open_sequence_action.setStatusTip(
-            "Load a task sequence saved earlier as a JSON plan file."
+            "Load a task sequence saved earlier as a JSON plan file and show it here."
         )
         self.save_sequence_action = activities_menu.addAction(
             "Save Sequence", self.activity_view.save_sequence
@@ -187,6 +266,26 @@ class MainWindow(QMainWindow):
             "Write the sequence to a JSON plan file."
         )
         self.save_sequence_action.setEnabled(False)  # no task to write yet
+
+        # The run's own verbs: the tab shows the downtime, the menu says what is
+        # simulated and runs it. *Run Simulation* starts greyed out and follows the
+        # record and the plan from then on (see _sync_simulation_actions).
+        simulation_menu = self.menuBar().addMenu("&Simulation")
+        self.simulation_settings_action = simulation_menu.addAction(
+            "&Simulation Settings...", self.show_simulation_settings
+        )
+        self.simulation_settings_action.setStatusTip(
+            "Choose the simulated years, the timestep, the linked mode and the "
+            "runs a day of the next simulation."
+        )
+        self.run_simulation_action = simulation_menu.addAction(
+            "&Run Simulation", self.run_simulation
+        )
+        self.run_simulation_action.setStatusTip(
+            "Simulate the whole year from every day at the chosen hours and show "
+            "the downtime of the selected start."
+        )
+        self.run_simulation_action.setEnabled(False)  # no record, no plan yet
 
     def project(self) -> Project:
         """The whole session as one document: the record, the plan and the run.

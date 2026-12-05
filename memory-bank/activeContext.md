@@ -2,44 +2,45 @@
 
 ## Current Work Focus
 
-**The plan's verbs moved to a `&Activities` menu** beside `&Metocean data`; the Activities tab's
-two file buttons (*Open plan...* / *Save plan...*) are gone. **396 tests green**
-(`python -m pytest tests -q`).
+**A Metocean menu item that did something brings tab 1 forward**: `ImportView.recordShown` - emitted
+by the three wrappers only, after a record was built or a table written - reaches
+`MainWindow._show_metocean_tab`, so *Import Data*, *Headers & data rows* and *Save Metocean data* show
+their result on tab 1 and a cancelled dialog leaves the page alone. **404 tests green**
+(`python -m pytest tests -q`, ~6 s; the process sometimes exits 0xC0000005 *after* "404 passed" -
+pre-existing Qt/core teardown).
 
-## Last Session - the plan's verbs moved to the menu bar
+## Last Session - the record's own page
 
-- `main_window._build_menus()` adds `&Activities` -> *Open Sequence* (`self.open_sequence_action`,
-  always enabled) and *Save Sequence* (`self.save_sequence_action`, starts disabled), each with a
-  status tip and no keyboard shortcut.
-- `activity_view` gained `sequenceChanged = Signal(object)` (emits the `TaskSequence`), emitted by
-  **`_reload_sequence()` only** - the one path every structural change takes (add / duplicate /
-  remove / move / link, `set_sequence` from *Open Sequence*, `new_project`, `set_project`).
-- `activity_view` gained two thin public wrappers - `open_sequence()` / `save_sequence()` -
-  delegating to the unchanged `_open_plan()` / `_save_plan()` (same dialogs, same JSON, same
-  messages), mirroring `import_data` / `choose_layout` / `save_table`.
-- Enable state has one owner: `MainWindow._sync_activity_actions(sequence)` greys *Save Sequence*
-  while `len(sequence) == 0`, so an added task, an opened plan, a restored project and *New
-  project* all arrive through the same signal.
-- The tab's toolbar is now just the **Task edit** and **Zoom** frames (the stretch stays, so they
-  stay left).
-- Tests: `test_metocean_menu_mirrors_the_file_actions` expects `&Activities` in the menu-bar list;
-  new `test_activities_menu_opens_and_saves_the_sequence` (items, no tab buttons, disabled /
-  enabled, add via a monkeypatched `ActivityDialog.exec`, save then open through the actions).
-- Docs: `README.md` (tab 4), `projectbrief.md`, `systemPatterns.md`, `progress.md`.
+- `views/import_view.py`: new `recordShown = Signal()`; the three wrappers announce a real result
+  (`import_data` / `choose_layout` when `_browse` / `_on_choose_layout` return `True`, `save_table` when
+  `_save_table` returns a path). Those handlers now return `bool` - `_load()` answers
+  `series is not None` (a failed load clears it in `_apply_mapping`) - so a cancelled file dialog, a
+  cancelled layout window or an unreadable file announces nothing.
+- `views/main_window.py`: `import_view.recordShown.connect(self._show_metocean_tab)`;
+  `_show_metocean_tab` is `tabs.setCurrentWidget(import_view)`, resolved by widget, beside
+  `_show_activity_tab` and the two Simulation slots.
+- Tests: `test_a_metocean_menu_item_brings_the_import_tab_forward` walks all three verbs, accepted and
+  cancelled each (403 -> 404 passed); it fails with the connection removed.
 
 ## Active Decisions
 
-- **The tab holds the record / the plan, the menu bar holds what is done with the file** - a file
-  verb that needs no record of the tab's is not a tab button.
-- **"No data loaded" means `series is None`**; **"no plan to save" means `len(sequence) == 0`** -
-  never "a path is typed" or "a row is selected".
-- **One signal slot owns each menu's enable state** (`_sync_metocean_actions` on
-  `seriesLoaded`, `_sync_activity_actions` on `sequenceChanged`) - nothing writes an enable flag
-  twice, and the two tab-level owners stay separate.
-- **No invented shortcuts**: the menu items carry status tips only.
-- *(kept)* `--selftest` is the release gate; publishing must be repeatable; checksums describe the
-  uploaded bytes; no binaries in git; shell scripts must be LF; a session is one `.mopr`; restore
-  order is the dependency order; one source of truth per concept; a group is the cluster, not the link.
+- **The table on screen is never thrown away by an input change** - it is what the analyst is reading;
+  the strip says what moved and the next *Run Simulation* replaces table and strip together. Task
+  **ordering** is not a change (the same graph is the same downtime); a rebuilt record with the same
+  numbers is not a change either (digest), a filled gap or a resampled grid is.
+- **The strip is a label with a button, not a modal** - the run stays readable; the hint points at
+  *Simulation > Run Simulation* too, and the button calls the same `run_simulation()`.
+- **The settings are the tab's state, not a saved document**: they live while the session runs (a
+  saved run carries its own numbers and refills them), so `PROJECT_VERSION` stays 1.
+- **Simulation Settings stays enabled with no record or plan; only Run greys out**; a changed setting
+  affects the next run only, and the step still follows the record's interval (`set_inputs`).
+- **A Metocean menu item shows its result on tab 1** - a record that was read or a table that was
+  written is what tab 1 holds, so the page comes forward *then*, never when a dialog is cancelled; the
+  signal belongs to the three wrappers, not to `set_series`, so a restored project still lands on
+  tab 1 through `set_project` alone.
+- *(kept)* an opened file brings its tab forward, a restored project does not; the tab holds the
+  record / plan, the menu bar holds the file verbs; one signal slot owns each menu's enable state;
+  `MainWindow._on_tab_changed` is what refreshes the strip after an edit on another tab.
 
 ## Blockers / Known Limits
 
@@ -47,9 +48,8 @@ two file buttons (*Open plan...* / *Save plan...*) are gone. **396 tests green**
   the `.app` is also unsigned and un-notarised, so first start needs right-click ->
   Open or `xattr -dr com.apple.quarantine`.
 - **Linux needs a Python with a shared libpython** - Debian's `/usr/bin/python3` fails
-  with *"Python shared library ('libpython3.13.so.1.0') was not found"*; `uv python
-  install 3.12` (or `pyenv --enable-shared`) is the workaround, documented in
-  `packaging/README.md`.
+  with *"Python shared library ('libpython3.13.so.1.0') was not found"*; `uv python install 3.12`
+  (or `pyenv --enable-shared`) is the workaround, documented in `packaging/README.md`.
 - **The macOS `.app` has never been launched** - CI only proves it built and that its
   `--selftest` passed.
 

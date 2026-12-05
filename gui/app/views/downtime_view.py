@@ -7,14 +7,16 @@ independent, and the downtime of the project is not the sum of what each
 operation would wait for on its own.
 
 The run is cheap (one simulated year is one sample, and a thousand of them cost
-milliseconds), so *Run* first asks **how many simulations to run a day** - 1 to
-24, spread evenly from 00:00 (:mod:`app.views.sweep_dialog`) - and then simulates
-one year per sample for *every day of the year at those hours*: 1 is 00:00 alone,
-2 is 00:00 and 12:00, and so on. One run already yields the downtime of each
-operation, the project's duration and the total downtime, so the sweep keeps all
-of them: after it, the start date - a calendar control over the whole year - and
-the hour, whose combo lists only the hours the sweep computed, name a start that
-is already in memory, and choosing another one is a lookup, not a simulation.
+milliseconds), so the **Simulation** menu owns it: *Simulation Settings* holds
+**how many simulations to run a day** - 1 to 24, spread evenly from 00:00
+(:mod:`app.views.simulation_settings_dialog`) with the years, the step and the
+linked mode - and *Run Simulation* simulates one year per sample for *every day
+of the year at those hours*: 1 is 00:00 alone, 2 is 00:00 and 12:00, and so on.
+One run already yields the downtime of each operation, the project's duration and
+the total downtime, so the sweep keeps all of them: after it, the start date - a
+calendar control over the whole year - and the hour, whose combo lists only the
+hours the sweep computed, name a start that is already in memory, and choosing
+another one is a lookup, not a simulation.
 
 Every run also reports what it cost - the number that tells the analyst how many
 samples are enough.
@@ -30,8 +32,15 @@ columns, as percentages with the table's own two decimals) and *Show graph* open
 the same numbers as three curves against downtime - the cumulative probability and
 the two edges of the band (see :mod:`app.views.downtime_chart`). Both stay disabled
 until there is a table, and an open graph follows the tab: it is redrawn by every
-sweep, by every other curve and by every other start, and it is closed when
-the plan changes, when a run is refused, or when the data goes away.
+sweep, by every other curve and by every other start, and it is closed when a run
+is refused or the data goes away.
+
+A run stays on screen until the next one replaces it, so the table can be older
+than the settings, the record or the plan behind it. The tab says so instead of
+throwing the numbers away: the coloured strip above the table names every
+difference (:mod:`app.analysis.staleness`) and offers the one button that ends it,
+*Run Simulation*. Until then the combos keep the run's own operations, because
+they are the columns of that table.
 
 The monthly frame below the table carries the same pair of buttons. *Export table
 as...* writes its twelve rows (:func:`~app.analysis.linked.monthly_frame`), and
@@ -40,7 +49,7 @@ per day of the year, six curves for P25 ... P90, of the model's downtime or of t
 hindcast's own waiting time and workability, for one task or the whole project
 (:meth:`DowntimeView.daily_curves`). They need a run rather than a table, and the
 daily window follows the tab the same way - redrawn by another hour, closed when
-the plan or the run goes.
+the run goes.
 """
 from __future__ import annotations
 
@@ -51,7 +60,6 @@ from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
@@ -62,7 +70,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
-    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -70,15 +77,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..analysis import daily
+from ..analysis import daily, staleness
 from ..analysis.linked import (
-    DEFAULT_RUNS_PER_DAY,
-    DEFAULT_YEARS,
     DOWNTIME_HEADERS,
     MONTHLY_HEADERS,
     DowntimeTable,
     LinkedModelError,
     Percentile,
+    SimulationSettings,
     date_label,
     downtime_frame,
     downtime_table,
@@ -96,7 +102,7 @@ from ..models.metocean import MetoceanFormatError, MetoceanSeries, write_csv_fra
 from ..models.sequence import TaskSequence
 from .daily_chart import DailyChartDialog
 from .downtime_chart import DowntimeChartDialog
-from .sweep_dialog import RunsPerDayDialog
+from .simulation_settings_dialog import SimulationSettingsDialog
 
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -109,14 +115,27 @@ LAST_DAY = QDate(YEAR, 12, 31)
 
 #: Hint shown before anything has been run.
 EMPTY_MESSAGE = (
-    "Press Run and choose how many simulations to run a day: every day of the "
-    "year is simulated at those hours, from 00:00, and the table lists the "
+    "Use Simulation > Run Simulation: every day of the year is simulated at the "
+    "hours of the simulation settings, from 00:00, and the table lists the "
     "downtime of the sequence from the selected start against its cumulative "
     "probability, with the 95 % DKW band."
 )
 
 #: Seed of the random stream. Fixed, so the same inputs give the same table.
 SEED = 1
+
+#: The coloured strip above the table: the run is older than the settings, the
+#: record or the plan the tab holds now. Amber - the colour the import tab's
+#: status line gives a warning - because it is a warning the next run ends, not
+#: an error the analyst has to answer.
+STALE_TITLE = (
+    "These results are out of date - they were computed before the changes below."
+)
+STALE_LEAD = "Changed since this run:"
+STALE_HINT = (
+    "Use Simulation > Run Simulation - or the button on the right - to simulate "
+    "again and clear this warning."
+)
 
 
 class DowntimeView(QWidget):
@@ -134,8 +153,11 @@ class DowntimeView(QWidget):
         #: The run of the selected start, and every run of the last sweep.
         self._result: dict | None = None
         self._results: dict[tuple[int, int, int], dict] = {}
-        #: The runs a day the last sweep computed, and the hours that means.
-        self._per_day = DEFAULT_RUNS_PER_DAY
+        #: What *Run Simulation* would run now: the years, the step, the linked
+        #: mode and the runs a day. The Simulation menu's settings dialog edits
+        #: it; a project file's run and the record's interval fill it in.
+        self.settings = SimulationSettings()
+        #: The hours the last sweep computed (one entry per run a day).
         self._hours: list[int] = []
         #: What the last sweep cost: the simulated years, the model, the time.
         self._sweep_years = 0
@@ -146,6 +168,10 @@ class DowntimeView(QWidget):
         self._prepared_ms = 0
         self._start_step = 0
         self._signature = None
+        #: What the run on screen was computed from - its settings, its record and
+        #: its plan (:class:`~app.analysis.staleness.RunSnapshot`) - so the strip
+        #: above the table can name what moved since. ``None`` while nothing is run.
+        self._snapshot: staleness.RunSnapshot | None = None
         #: The run a project file carried, while the tab shows a stored table
         #: instead of one it computed: ``{"numbers", "tables", "reported"}``.
         #: ``None`` as soon as the tab owns its runs again (a sweep, a new plan).
@@ -166,30 +192,46 @@ class DowntimeView(QWidget):
     def set_inputs(self, series, sequence) -> None:
         """Take the series and the sequence to analyse.
 
-        The tables are cleared when the plan itself changes - another series,
-        or tasks added, removed, renamed or reordered, or tasks that start
-        together forming (or no longer forming) a parallel group - so a table on
-        screen never silently belongs to a plan that is no longer there. Editing a
-        task's limits keeps the table (its log states what it was run with) and
-        the next Run refreshes it.
+        A run already on screen **stays**: its numbers belong to the settings, the
+        record and the plan it was made with, and dropping them would throw away
+        what the analyst is reading. What moved is said instead - the coloured
+        strip above the table names every difference
+        (:func:`~app.analysis.staleness.changes`) - and the next *Run Simulation*
+        replaces the table and clears the strip. The combos keep that run's own
+        operations until then, because they are the columns of its table.
 
-        The combos list the **operations** the model runs and not the tasks:
-        tasks a ``START_TO_START`` link joins are one operation (section 6.4.4,
-        type 1) and get one curve, named after its members (``"A + B"``).
+        With nothing on screen the combos list the **operations** the model runs
+        and not the tasks: tasks a ``START_TO_START`` link joins are one operation
+        (section 6.4.4, type 1) and get one curve, named after its members
+        (``"A + B"``). The step follows the record's own interval, which is the
+        only one the model accepts.
         """
+        self.series = series
+        self.sequence = sequence
+        if series is not None:
+            # The model reads one sample as one step, so the settings start from the
+            # record's own interval - the dialog shows it and *Run* uses it.
+            self.settings.step_minutes = timestep_minutes(series)
+        if self.has_run:
+            self._refresh_stale()
+            return
+
         names = operation_names(sequence) if sequence is not None else []
         signature = (
             id(series) if series is not None else None,
             tuple(names),
         )
-        self.series = series
-        self.sequence = sequence
         if signature == self._signature:
+            self._refresh_stale()
             return
         self._signature = signature
 
-        self._reset_run()  # the runs, the table and the graph of the old plan go
+        self._reset_run()  # nothing to show: the empty state, no graph of an old run
+        self._fill_curve_choices(names)
+        self._refresh_stale()
 
+    def _fill_curve_choices(self, names: list[str]) -> None:
+        """Offer the curves the model reports: the two totals and one per operation."""
         self.curve_combo.clear()
         self.curve_combo.addItem("Total downtime")
         self.curve_combo.addItem("Project duration")
@@ -199,8 +241,49 @@ class DowntimeView(QWidget):
             self.op_combo.addItem(name)
         if names:
             self.op_combo.setCurrentIndex(len(names) - 1)
-        if series is not None:
-            self.step_spin.setValue(timestep_minutes(series))
+
+    # -- naming what moved since the run on screen -------------------------
+
+    def stale_changes(self) -> list[str]:
+        """What moved since the run on screen, one short line per change.
+
+        Empty while nothing is run, and while the run still answers for the
+        settings, the record and the plan the tab holds
+        (:func:`~app.analysis.staleness.changes`). The strip above the table shows
+        the same lines, and the rest of the application asks here.
+        """
+        if self._snapshot is None:
+            return []
+        return staleness.changes(
+            self._snapshot, self.settings, self.series, self.sequence
+        )
+
+    def _analysed_series(self):
+        """The record the run on screen read - not necessarily the one loaded now.
+
+        A table stays when the record is replaced, and its diagnostics still belong
+        to the record it was computed from: the timestamps behind ``workable`` and
+        the folder its exports default to are that record's, while the strip above
+        the table says the two are no longer the same data.
+        """
+        if self._snapshot is not None and self._snapshot.series is not None:
+            return self._snapshot.series
+        return self.series
+
+    def _refresh_stale(self) -> None:
+        """Show or hide the strip, and write the differences it names.
+
+        Called whenever an input can move: a new record or plan, the settings
+        dialog's OK, the end of a run (which clears it) and the tab's own
+        re-entry. The strip is hidden - not emptied - when there is nothing to
+        say, so the table keeps its place.
+        """
+        found = self.stale_changes()
+        self._stale_banner.setVisible(bool(found))
+        if not found:
+            return
+        lines = "\n".join(f"    -  {change}" for change in found)
+        self._stale_detail.setText(f"{STALE_LEAD}\n{lines}")
 
     # -- a run handed over by a project file (roadmap §5) -------------------
 
@@ -217,7 +300,9 @@ class DowntimeView(QWidget):
         holds the ECDF rows and the reported percentiles of *every* curve of that
         start, so a reopened project shows the same table without the core library
         and without simulating anything (decision (c)). ``None`` when there is no
-        table to write: nothing has been run, or the plan changed since.
+        table to write. A table that has gone out of date is still written: it is
+        what the tab shows, and its own ``years``/``step_minutes``/``linked`` say
+        how it was made, while the strip above it in the session says what moved.
         """
         numbers = self._run_numbers()
         key = self.start_key()
@@ -289,15 +374,23 @@ class DowntimeView(QWidget):
         Nothing is simulated and the core library is not needed - the ECDF rows of
         every curve are rebuilt from the file - so the tab shows what the sweep
         that wrote the file produced (roadmap §5, decision (c)). The controls come
-        back with it, so *Run* recomputes that sweep; the monthly diagnostics and
-        the daily graph need the runs themselves and stay empty until then.
+        back with it, so *Run Simulation* recomputes that sweep; the monthly
+        diagnostics and the daily graph need the runs themselves and stay empty
+        until then.
 
         Returns ``True`` when a table was restored, and ``False`` - with the tab
         left empty - for a project without a run or one whose tables cannot be
         read, saying why under the table.
+
+        The restored run becomes the tab's reference point, exactly as a sweep
+        does: the settings, the record and the plan it came back with are what the
+        strip above the table compares against, so a project whose record or plan
+        was edited after it was saved says what moved, and *Run Simulation*
+        replaces the stored table with a computed one.
         """
         self._restored = None
         if not data:
+            self._reset_run()  # a project without a run leaves the tab empty
             return False
         try:
             start = data["start"]
@@ -340,7 +433,14 @@ class DowntimeView(QWidget):
             "tables": tables,
             "reported": [_stored_percentiles(block) for block in blocks],
         }
-        self._per_day = len(hours)
+        # The controls come back with the run, so *Run Simulation* recomputes the
+        # sweep the file carries and the settings dialog shows it.
+        self.settings = SimulationSettings(
+            years=numbers["years"],
+            step_minutes=numbers["step_minutes"],
+            linked=numbers["linked"],
+            runs_per_day=len(hours),
+        )
         self._hours = hours
         self._sweep_years = numbers["years"]
         self._sweep_linked = numbers["linked"]
@@ -348,9 +448,6 @@ class DowntimeView(QWidget):
         self._prepared_ms = numbers["prepared_ms"]
         self._syncing = True
         try:
-            self.years_spin.setValue(numbers["years"])
-            self.step_spin.setValue(numbers["step_minutes"])
-            self.linked_check.setChecked(numbers["linked"])
             self.hour_combo.clear()
             for value in hours:
                 self.hour_combo.addItem(f"{value:02d}:00")
@@ -361,18 +458,24 @@ class DowntimeView(QWidget):
         finally:
             self._syncing = False
         self._show_restored()
+        # The run the file carried is the tab's reference point from here on.
+        self._snapshot = staleness.take(self.settings, self.series, self.sequence)
+        self._refresh_stale()
         return True
 
     def _refuse_restore(self, reason: str) -> bool:
         """Say why a project's run cannot be shown, under the emptied table."""
         self._table = None
+        self._snapshot = None  # nothing on screen: nothing to be out of date
         self._clear_tables()
         self.summary_label.setText(
             f"The downtime run of the project cannot be shown: {reason}. Restore "
-            "its metocean data and plan and press Run to compute it again."
+            "its metocean data and plan and use Simulation > Run Simulation to "
+            "compute it again."
         )
         self.log.setPlainText("")
         self._update_actions()
+        self._refresh_stale()
         return False
 
     # -- construction ------------------------------------------------------
@@ -380,6 +483,7 @@ class DowntimeView(QWidget):
     def _build(self) -> None:
         layout = QVBoxLayout(self)
         layout.addLayout(self._build_controls())
+        layout.addWidget(self._build_stale_banner())
 
         self.table = QTableWidget(0, len(DOWNTIME_HEADERS))
         self.table.setHorizontalHeaderLabels(list(DOWNTIME_HEADERS))
@@ -429,6 +533,58 @@ class DowntimeView(QWidget):
         self.log.setReadOnly(True)
         layout.addWidget(self.log, 2)
 
+    def _build_stale_banner(self) -> QWidget:
+        """The strip that says the table is older than its inputs (hidden at first).
+
+        Amber, the colour of a warning rather than an error, with the warning and
+        its two lines of detail on the left and the one button that ends it on the
+        right. It is a *label* rather than a modal message on purpose: the table
+        behind it stays readable - that is the whole point of keeping the run on
+        screen.
+        """
+        banner = QWidget()
+        banner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        banner.setStyleSheet(
+            "background-color: #fdf3d7; border: 1px solid #e0b642; border-radius: 4px;"
+        )
+        row = QHBoxLayout(banner)
+        row.setContentsMargins(10, 8, 10, 8)
+        words = QVBoxLayout()
+        self._stale_title = QLabel(STALE_TITLE)
+        self._stale_title.setWordWrap(True)
+        self._stale_title.setStyleSheet(
+            "border: none; background: transparent; color: #6b4a00; "
+            "font-weight: bold;"
+        )
+        words.addWidget(self._stale_title)
+        self._stale_detail = QLabel("")
+        self._stale_detail.setWordWrap(True)
+        self._stale_detail.setStyleSheet(
+            "border: none; background: transparent; color: #6b4a00;"
+        )
+        words.addWidget(self._stale_detail)
+        hint = QLabel(STALE_HINT)
+        hint.setWordWrap(True)
+        hint.setStyleSheet("border: none; background: transparent; color: #6b4a00;")
+        words.addWidget(hint)
+        row.addLayout(words, 1)
+        self._stale_button = QPushButton("Run Simulation")
+        self._stale_button.setToolTip(
+            "Simulate the year again with the settings, the record and the plan the "
+            "tab holds now - the same sweep as Simulation > Run Simulation."
+        )
+        self._stale_button.setStyleSheet(
+            "QPushButton { background-color: #e0b642; color: #3d2a00; "
+            "border: 1px solid #b8901f; border-radius: 4px; padding: 5px 12px; "
+            "font-weight: bold; }"
+            " QPushButton:hover { background-color: #ecc75c; }"
+        )
+        self._stale_button.clicked.connect(self.run_simulation)
+        row.addWidget(self._stale_button)
+        banner.setVisible(False)
+        self._stale_banner = banner
+        return banner
+
     def _build_controls(self) -> QHBoxLayout:
         controls = QHBoxLayout()
         controls.addWidget(QLabel("Start date:"))
@@ -456,47 +612,10 @@ class DowntimeView(QWidget):
         self.hour_combo.currentIndexChanged.connect(self._on_start_changed)
         controls.addWidget(self.hour_combo)
 
-        controls.addWidget(QLabel("Years:"))
-        self.years_spin = QSpinBox()
-        self.years_spin.setRange(1, 100000)
-        self.years_spin.setValue(DEFAULT_YEARS)
-        self.years_spin.setSingleStep(100)
-        controls.addWidget(self.years_spin)
-
-        controls.addWidget(QLabel("Step:"))
-        self.step_spin = QSpinBox()
-        self.step_spin.setRange(1, 1440)
-        self.step_spin.setValue(60)
-        self.step_spin.setSuffix(" min")
-        self.step_spin.setToolTip(
-            "Length of one timestep, in minutes. It has to be the interval of the "
-            "imported metocean file: the model reads one sample as one step and "
-            "does not resample, so another value would run the record's clock at "
-            "the wrong speed."
-        )
-        controls.addWidget(self.step_spin)
-
         controls.addWidget(QLabel("Curve:"))
         self.curve_combo = QComboBox()
         self.curve_combo.currentIndexChanged.connect(self._fill_table)
         controls.addWidget(self.curve_combo, 1)
-
-        self.linked_check = QCheckBox("Linked")
-        self.linked_check.setChecked(True)
-        self.linked_check.setToolTip(
-            "On: the influence periods of the linked model. Off: the same "
-            "operations without links, as an independent baseline."
-        )
-        controls.addWidget(self.linked_check)
-
-        self.run_btn = QPushButton("Run")
-        self.run_btn.setToolTip(
-            "Choose how many simulations to run a day - 1 to 24, from 00:00 - then "
-            "simulate every day of the year at those hours and show the downtime "
-            "of the selected start."
-        )
-        self.run_btn.clicked.connect(self._run)
-        controls.addWidget(self.run_btn)
 
         # Both act on the table below, so they stay grey until there is one.
         self.export_button = QPushButton("Export table as...")
@@ -518,52 +637,67 @@ class DowntimeView(QWidget):
         controls.addWidget(self.chart_button)
         return controls
 
-    # -- the sweep ---------------------------------------------------------
+    # -- the settings and the sweep ----------------------------------------
 
-    def _run(self) -> bool:
-        """Ask how many runs a day to compute, then sweep the year (what Run does).
+    def edit_simulation_settings(self) -> bool:
+        """Open *Simulation > Simulation Settings*: the controls of the next run.
 
-        Returns ``True`` when a table was produced: a cancelled dialog or a
-        refused run leaves the table on screen as it was.
+        The dialog starts from the settings the tab holds and writes them back in
+        one go, so a cancelled dialog changes nothing and an accepted one changes
+        the next run only - the table on screen still says what it was run with.
+
+        Returns ``True`` when the settings were changed.
         """
-        accepted, runs_per_day = self._choose_runs_per_day()
-        if not accepted:
-            return False
-        return self._sweep(runs_per_day)
-
-    def _choose_runs_per_day(self) -> tuple[bool, int]:
-        """Ask how many simulations a day to compute: ``(True, runs_per_day)``.
-
-        ``(False, DEFAULT_RUNS_PER_DAY)`` means the user cancelled: no run is
-        started and the table on screen stays what it was.
-        """
-        dialog = RunsPerDayDialog(
-            self, runs_per_day=self._per_day, years=self.years_spin.value()
-        )
+        dialog = SimulationSettingsDialog(self, self.settings)
         try:
-            accepted = dialog.exec() == QDialog.DialogCode.Accepted
-            return accepted, dialog.runs_per_day()
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return False
+            self.set_settings(dialog.settings())
+            return True
         finally:
             dialog.deleteLater()
 
-    def _sweep(self, runs_per_day: int = DEFAULT_RUNS_PER_DAY) -> bool:
-        """Simulate one year per sample for every day of the year, at every hour.
+    def set_settings(self, settings: SimulationSettings) -> None:
+        """Take the settings of the next run (what the dialog's OK writes).
+
+        A table already on screen stays, and the strip above it starts naming what
+        the new settings changed - the table is older than them now.
+        """
+        self.settings = settings
+        self._refresh_stale()
+
+    def run_simulation(self) -> bool:
+        """Sweep the year with the settings (what *Run Simulation* does).
+
+        Returns ``True`` when a table was produced: a refused run leaves the
+        table on screen as it was.
+        """
+        return self._sweep(self.settings.runs_per_day)
+
+    def _sweep(self, runs_per_day: int | None = None) -> bool:
+        """Simulate one year per sample for every day of the year, at its hours.
 
         ``runs_per_day`` 1 ... 24 is how many starts a day to compute, spread
         evenly from 00:00: 1 is 00:00 alone, 2 is 00:00 and 12:00, 24 one every
-        hour. One run already yields the downtime of each operation, the
-        project's duration and the total downtime, so the sweep keeps all of
+        hour; ``None`` means "what the settings say". The years, the step and the
+        linked mode come from the settings, so the tab, the dialog and the table
+        speak of one run. One run already yields the downtime of each operation,
+        the project's duration and the total downtime, so the sweep keeps all of
         them: after it, picking another day or hour is a lookup, not a
         simulation.
 
         Returns ``True`` when a table was produced. A refusal, or a sweep the user
         cancelled, keeps the table and the graph that were on screen.
         """
+        if runs_per_day is None:
+            runs_per_day = self.settings.runs_per_day
         if self.series is None:
             return self._refuse("No metocean data", "Load a metocean series first.")
         try:
             inputs = linked_inputs(
-                self.series, self.sequence, step_minutes=self.step_spin.value()
+                self.series,
+                self.sequence,
+                step_minutes=self.settings.step_minutes,
             )
         except LinkedModelError as exc:
             return self._refuse("Downtime analysis", str(exc))
@@ -583,8 +717,8 @@ class DowntimeView(QWidget):
         except (MarkovCoreError, ValueError) as exc:
             return self._refuse("Downtime analysis", str(exc), critical=True)
 
-        years = self.years_spin.value()
-        linked = self.linked_check.isChecked()
+        years = self.settings.years
+        linked = self.settings.linked
         results: dict[tuple[int, int, int], dict] = {}
         periods: list = []
         cancelled = False
@@ -632,7 +766,9 @@ class DowntimeView(QWidget):
 
         self._inputs = inputs
         self._results = results
-        self._per_day = int(runs_per_day)
+        # The sweep that is now on screen is the one the settings describe, so a
+        # second *Run Simulation* repeats it and the dialog shows it.
+        self.settings.runs_per_day = int(runs_per_day)
         self._hours = sweep_hours(runs_per_day)
         self._sweep_years = years
         self._sweep_linked = linked
@@ -640,6 +776,10 @@ class DowntimeView(QWidget):
         self._periods = periods
         self._prepared_ms = prepared_ms
         self._restored = None  # a fresh sweep replaces whatever a file carried
+        # This run is the tab's own, made with exactly these settings, this record
+        # and this plan: anything that moves from here on is what the strip names.
+        self._snapshot = staleness.take(self.settings, self.series, self.sequence)
+        self._refresh_stale()  # the strip goes: the table is the run it describes
         self._fill_hours()
         self._select_start()
         return True
@@ -649,7 +789,6 @@ class DowntimeView(QWidget):
         self._inputs = None
         self._result = None
         self._results = {}
-        self._per_day = DEFAULT_RUNS_PER_DAY
         self._hours = []
         self._sweep_years = 0
         self._sweep_ms = 0
@@ -657,6 +796,7 @@ class DowntimeView(QWidget):
         self._table = None
         self._periods = []
         self._prepared_ms = 0
+        self._snapshot = None  # nothing on screen: no run to be older than its inputs
         self._restored = None  # the runs a project file carried go with the plan
         self._close_chart()  # the graph of the old plan goes with the table
         self._syncing = True
@@ -671,6 +811,7 @@ class DowntimeView(QWidget):
         self.summary_label.setText(EMPTY_MESSAGE)
         self.log.setPlainText("")
         self._update_actions()
+        self._refresh_stale()  # no table, so nothing to warn about
 
     def _refuse(self, title: str, message: str, critical: bool = False) -> bool:
         """Report a refused run and close the graph of the previous one.
@@ -906,8 +1047,8 @@ class DowntimeView(QWidget):
                 f"Mode: {mode}",
                 "",
                 "The monthly diagnostics and the daily graph are not kept in the "
-                "file - they need the simulated years themselves. Press Run to "
-                "compute the run again and get them back.",
+                "file - they need the simulated years themselves. Use Simulation "
+                "> Run Simulation to compute the run again and get them back.",
             ]
         )
 
@@ -920,7 +1061,8 @@ class DowntimeView(QWidget):
         self.monthly_export_button.setEnabled(has_run)
         self.daily_button.setEnabled(has_run)
         # A run read from a file has one start - the one it was saved with - so
-        # neither control can pick another until *Run* recomputes the sweep.
+        # neither control can pick another until *Run Simulation* recomputes the
+        # sweep.
         restored = self._restored is not None
         self.date_edit.setEnabled(bool(self._results) and not restored)
         self.hour_combo.setEnabled(bool(self._hours) and not restored)
@@ -1136,7 +1278,8 @@ class DowntimeView(QWidget):
                 f"{hour:02d}:00 run of every day"
             )
         else:
-            if self.series is None:
+            series = self._analysed_series()
+            if series is None:
                 return None
             workable = (
                 np.all(self._inputs.workable.astype(bool), axis=0)
@@ -1145,7 +1288,7 @@ class DowntimeView(QWidget):
             )
             grid = daily.record_grid(
                 workable,
-                self.series.timestamps,
+                series.timestamps,
                 metric,
                 step_hours=self._inputs.step_hours,
             )
@@ -1170,7 +1313,7 @@ class DowntimeView(QWidget):
         beside its source. A series without a file (built in memory) falls back to
         the folder of the last export, which starts at the home folder.
         """
-        source = getattr(self.series, "source_path", None)
+        source = getattr(self._analysed_series(), "source_path", None)
         folder = Path(source).parent if source is not None else self._export_dir
         return folder / f"downtime_{self._curve_slug()}.csv"
 
@@ -1225,7 +1368,7 @@ class DowntimeView(QWidget):
 
     def _default_monthly_path(self) -> Path:
         """``monthly_<task>.csv`` in the folder of the imported file."""
-        source = getattr(self.series, "source_path", None)
+        source = getattr(self._analysed_series(), "source_path", None)
         folder = Path(source).parent if source is not None else self._export_dir
         return folder / f"monthly_{self._monthly_slug()}.csv"
 
@@ -1268,7 +1411,7 @@ class DowntimeView(QWidget):
 
     def _show_daily_chart(self) -> DailyChartDialog | None:
         """Open the daily graph (one instance, kept in step with the run)."""
-        if self._result is None or self._inputs is None or self.series is None:
+        if self._result is None or self._inputs is None or self._analysed_series() is None:
             return None
         if self._daily_dialog is None:
             # Parented to the tab, so closing the window closes the graph with it.

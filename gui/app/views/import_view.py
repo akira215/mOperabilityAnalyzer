@@ -64,6 +64,14 @@ _STATUS_ERROR = "#b00020"
 class ImportView(QWidget):
     seriesLoaded = Signal(object)  # emits a MetoceanSeries, or None on failure
 
+    #: Emitted by the three menu wrappers only - once *Import Data* or *Headers &
+    #: data rows* has a record on the tab, and once *Save Metocean data* wrote the
+    #: table - so the window can bring tab 1 forward, since that is the only place
+    #: the record is shown. A cancelled dialog, a refused file, a re-bound column, a
+    #: filled gap, a resample or a restored project never announces it: none of
+    #: those is the user asking the menu for a file.
+    recordShown = Signal()
+
     #: Label of the "this variable is not in the file" combo entry.
     NOT_AVAILABLE_LABEL = "Not available"
     #: Narrowest a preview column may become, whatever the pane width.
@@ -313,40 +321,64 @@ class ImportView(QWidget):
         The tab carries no *Browse...* button any more: the file dialog and the
         layout question are the same ones, reached from the menu bar (roadmap §5
         keeps the tab for what was read, the menu for what is done with the file).
+        A record that came out of it is announced on ``recordShown``, because tab 1
+        is the only place it is shown; a cancelled dialog loads nothing and says
+        nothing, so the page the user was on stays put.
         """
-        self._browse()
+        if self._browse():
+            self.recordShown.emit()
 
     def choose_layout(self) -> None:
-        """*Headers & data rows*: re-place the header of the chosen file, reload it."""
-        self._on_choose_layout()
+        """*Headers & data rows*: re-place the header of the chosen file, reload it.
+
+        A layout that reloads the record is announced like an import
+        (``recordShown``); a cancelled head window leaves the tab and its page alone.
+        """
+        if self._on_choose_layout():
+            self.recordShown.emit()
 
     def save_table(self) -> Path | None:
-        """*Save Metocean data*: write the edited table to a chosen CSV."""
-        return self._save_table()
+        """*Save Metocean data*: write the edited table to a chosen CSV.
 
-    def _browse(self) -> None:
+        What was written is the table on tab 1, so a file that reached the disk is
+        announced like a record that was read (``recordShown``). Returns the file
+        written, or ``None`` when the user cancelled or nothing is loaded.
+        """
+        written = self._save_table()
+        if written is not None:
+            self.recordShown.emit()
+        return written
+
+    def _browse(self) -> bool:
+        """Ask for a CSV and load it; ``True`` when a record reached the tab."""
         path, _ = QFileDialog.getOpenFileName(
             self, "Open metocean data", "", "CSV files (*.csv);;All files (*)"
         )
         if not path:
-            return
+            return False
         self.path_edit.setText(path)
         self._prepared_path = None
         self._forget_resampling()  # a file opened afresh starts as measured
         # Opening a file always shows its first lines: hindcast exports start with a
         # preamble, so the header and the first data row have to be placed by hand.
         if not self._choose_layout():
-            return
-        if self._prepare_mapping():
-            self._load()
+            return False
+        if not self._prepare_mapping():
+            return False
+        return self._load()
 
-    def _on_choose_layout(self) -> None:
-        """*Headers & data rows*: re-choose the layout of the file, reload it."""
+    def _on_choose_layout(self) -> bool:
+        """*Headers & data rows*: re-choose the layout of the file, reload it.
+
+        Returns ``True`` when a record was loaded, so the menu wrapper can announce
+        it: a cancelled head window reloads nothing and keeps the record on screen.
+        """
         if not self.path_edit.text().strip():
             QMessageBox.warning(self, "No file", "Choose a metocean CSV file first.")
-            return
-        if self._choose_layout():
-            self._load()
+            return False
+        if not self._choose_layout():
+            return False
+        return self._load()
 
     def _choose_layout(self) -> bool:
         """Show the first lines of the selected file and remember its layout.
@@ -500,15 +532,21 @@ class ImportView(QWidget):
         )
         self.seriesLoaded.emit(series)
 
-    def _load(self) -> None:
-        """Load the selected file with the chosen mapping and refresh the view."""
+    def _load(self) -> bool:
+        """Load the selected file with the chosen mapping and refresh the view.
+
+        Returns ``True`` when a record was built - the menu wrappers announce it to
+        the window only then (see ``recordShown``) - and ``False`` when there was no
+        file to read or the chosen mapping could not build a series.
+        """
         text = self.path_edit.text().strip()
         if not text:
             QMessageBox.warning(self, "No file", "Choose a metocean CSV file first.")
-            return
+            return False
         if text != self._prepared_path and not self._prepare_mapping():
-            return
+            return False
         self._apply_mapping(show_dialog=True)
+        return self.series is not None
 
     def _on_mapping_changed(self, *_args) -> None:
         """Re-apply the mapping as soon as a combo is changed after a load."""

@@ -43,6 +43,30 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   A coupled pair is the one relation painted in `COUPLED_COLOR`, dot to padlock, because red names what
   it does (no wait allowed), not an error; its source row comes from `coupled_sources()`.
 
+## Menus, tabs and the strip
+
+- **A tab keeps its document and its edits; the menu bar keeps the file verbs**: `&Metocean data` and
+  `&Activities` (both right after `&File`) call thin public wrappers (`import_data` / `choose_layout` /
+  `save_table`, `open_sequence` / `save_sequence`) over each tab's private handlers, so no tab shows a
+  file button and `import_view.path_edit` is read-only (`setText` still works in tests).
+- **A menu item that did something brings its tab forward, a cancelled one does not**: the Metocean
+  wrappers emit `ImportView.recordShown` only when a record was built or a table written, and
+  `ActivityView.sequenceOpened` only when a plan file was read, so `MainWindow._show_metocean_tab` /
+  `_show_activity_tab` never move the page for a dialog the user backed out of.
+- **One *Edit* frame beside the mapping, each button greyed with its reason**: *Fill gaps* / *Undo*,
+  *Resample to 1 h* / *Use original record*, *Remove Negatives* - `gap_fill_refusal()` and
+  `_interpolated_view_reason()` are what disables them, and a derived record keeps saying so (a warning
+  row, a status count, `_filled` / `_h`).
+- ***Simulation* holds the run**: *Simulation Settings...* opens `SimulationSettingsDialog` (four fields,
+  a cost line refreshed by both spins, a tooltip on every widget *and* its form label) and *Run
+  Simulation* sweeps the tab's settings; both switch to the Downtime tab first.
+- **The staleness strip is amber, above the table, and shown only when it has something to say**:
+  `DowntimeView._build_stale_banner()` puts a bold title, a detail label (which repeats `STALE_LEAD`
+  above the lines) and a hint in one frame beside a *Run Simulation* button - `#fdf3d7` fill,
+  `#e0b642` border, `#6b4a00` label text - with `setAttribute(Qt.WA_StyledBackground)`, because a
+  stylesheet's `background-color` does not paint a plain `QWidget`; `_refresh_stale()` hides it (not
+  empties it) when `changes()` returns nothing, so the table keeps its place.
+
 ## Icons and toolbars
 
 - **A glyph is painted in code; the words it replaced live in the tooltip**: `views/icons.py` draws

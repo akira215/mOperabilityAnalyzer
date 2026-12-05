@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from app.analysis import daily
 from app.analysis.exceedance import monthly_exceedance
-from app.analysis.linked import year_days
+from app.analysis.linked import SimulationSettings, year_days
 from app.bridge.markov_core import MarkovCoreError, locate_library
 from app.models.activity import Activity, HsTpTable, Link, LinkKind
 from app.models.sequence import TaskSequence
@@ -111,11 +111,13 @@ def test_metocean_menu_mirrors_the_file_actions(qapp, tmp_path):
 
     window = MainWindow()
     view = window.import_view
-    # The new menu sits right after File, with its three items in that order.
+    # The new menu sits right after File, with its three items in that order, and
+    # the Simulation menu closes the bar.
     assert [action.text() for action in window.menuBar().actions()] == [
         "&File",
         "&Metocean data",
         "&Activities",
+        "&Simulation",
     ]
     metocean_menu = window.menuBar().actions()[1].menu()
     assert [action.text() for action in metocean_menu.actions()] == [
@@ -146,6 +148,77 @@ def test_metocean_menu_mirrors_the_file_actions(qapp, tmp_path):
     assert window.headers_action.isEnabled() is False
     assert window.save_data_action.isEnabled() is False
     window.close()
+
+
+def test_a_metocean_menu_item_brings_the_import_tab_forward(
+    qapp, tmp_path, monkeypatch
+):
+    """A metocean file read or written from the menu is shown on tab 1.
+
+    *Import Data*, *Headers & data rows* and *Save Metocean data* all act on the
+    record tab 1 shows, so the page comes forward once the item has done its work -
+    and a cancelled dialog, which does nothing, leaves the page where it was.
+    """
+    path = _write_preamble_export(tmp_path)
+    window = MainWindow()
+    view = window.import_view
+
+    # A cancelled layout window loads nothing, so the page the user was on stays.
+    window.tabs.setCurrentWidget(window.hstp_view)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(path), ""))
+    )
+    monkeypatch.setattr(
+        CsvLayoutDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected
+    )
+    window.import_action.trigger()  # *Metocean data > Import Data*
+    assert view.series is None
+    assert window.tabs.currentWidget() is window.hstp_view
+
+    # A layout that is chosen loads the record and brings tab 1 to the front.
+    monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
+    window.import_action.trigger()
+    assert len(view.series) == 3
+    assert window.tabs.currentWidget() is view
+    assert window.tabs.currentIndex() == 0
+
+    # A cancelled file dialog loads nothing - even with a record already on the
+    # tab - so it leaves the page alone as well.
+    window.tabs.setCurrentWidget(window.downtime_view)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: ("", ""))
+    )
+    window.import_action.trigger()
+    assert window.tabs.currentWidget() is window.downtime_view
+
+    # *Headers & data rows* follows the same rule: cancelling keeps the page,
+    # re-placing the header reloads the record and shows it on tab 1.
+    monkeypatch.setattr(
+        CsvLayoutDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected
+    )
+    window.headers_action.trigger()
+    assert window.tabs.currentWidget() is window.downtime_view
+    monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
+    window.headers_action.trigger()
+    assert len(view.series) == 3
+    assert window.tabs.currentWidget() is view
+
+    # ... and so does *Save Metocean data*: what it writes is the table of tab 1.
+    window.tabs.setCurrentWidget(window.activity_view)
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *args: ("", ""))
+    )
+    window.save_data_action.trigger()
+    assert window.tabs.currentWidget() is window.activity_view
+    written = tmp_path / "saved.csv"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *args: (str(written), ""))
+    )
+    window.save_data_action.trigger()
+    assert written.is_file()
+    assert window.tabs.currentWidget() is view
+    window.close()
+
 
 
 def test_activities_menu_opens_and_saves_the_sequence(qapp, tmp_path, monkeypatch):
@@ -191,6 +264,16 @@ def test_activities_menu_opens_and_saves_the_sequence(qapp, tmp_path, monkeypatc
     # action loads the file with the very handler the tab's button used.
     view.set_sequence(None)
     assert window.save_sequence_action.isEnabled() is False
+    # A cancelled dialog reads nothing, so it also leaves the page on screen alone.
+    window.tabs.setCurrentWidget(window.hstp_view)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: ("", ""))
+    )
+    window.open_sequence_action.trigger()
+    assert window.tabs.currentWidget() is window.hstp_view
+    # Opening a plan from the menu brings the Activities tab forward, as soon as the
+    # file is on it - the plan is shown there, not on the page the user was on.
+    assert len(view.sequence) == 0
     monkeypatch.setattr(
         QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(plan), ""))
     )
@@ -198,6 +281,8 @@ def test_activities_menu_opens_and_saves_the_sequence(qapp, tmp_path, monkeypatc
     assert [task.name for task in view.sequence] == ["Survey"]
     assert "Opened plan.json." in view.state.text()
     assert window.save_sequence_action.isEnabled() is True
+    assert window.tabs.currentWidget() is view
+    assert window.tabs.currentIndex() == 3
     window.close()
 
 
@@ -2344,7 +2429,7 @@ def test_downtime_tab_starts_empty(qapp):
     assert view.monthly_export_button.isEnabled() is False
     assert view.daily_button.isEnabled() is False
     assert view.curve_combo.count() == 0
-    assert view.years_spin.value() == 1000
+    assert view.settings == SimulationSettings()
     # No run yet, so nothing to pick: only computed days and hours are on offer.
     assert view.date_edit.isEnabled() is False
     assert view.date_edit.date() == QDate(2001, 1, 1)
@@ -2368,7 +2453,7 @@ def test_downtime_tab_lists_the_operations_of_the_sequence(qapp):
         "Install turbine",
     ]
     assert view.op_combo.currentText() == "Install turbine"
-    assert view.step_spin.value() == 60  # the interval of the file
+    assert view.settings.step_minutes == 60  # the interval of the file
     assert view.table.rowCount() == 0
     # Calling it again with the very same inputs leaves the tab as it is.
     view.set_inputs(view.series, view.sequence)
@@ -2424,7 +2509,7 @@ def test_downtime_tab_runs_the_sequence(qapp, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
     )
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     view._sweep(1)  # the whole year, one start a day at 00:00
     assert complaints == []  # no complaint, no dialog to block on
 
@@ -2464,56 +2549,241 @@ def test_downtime_tab_runs_the_sequence(qapp, monkeypatch):
     window.close()
 
 
-# -- choosing the runs a day: the whole year at those hours -------------------
+# -- the Simulation menu: the run's settings and the run itself -----------------
 
 
-def test_the_runs_per_day_dialog_says_what_the_sweep_costs(qapp):
-    from app.views.sweep_dialog import RunsPerDayDialog
+def test_the_simulation_menu_sits_beside_activities(qapp, monkeypatch):
+    """Two verbs beside *Activities*, both landing on the tab the run shows on."""
+    window = MainWindow()
+    assert [action.text() for action in window.menuBar().actions()] == [
+        "&File",
+        "&Metocean data",
+        "&Activities",
+        "&Simulation",
+    ]
+    simulation = window.menuBar().actions()[3].menu()
+    assert [action.text() for action in simulation.actions()] == [
+        "&Simulation Settings...",
+        "&Run Simulation",
+    ]
+    settings_action, run_action = simulation.actions()
+    assert settings_action.statusTip()  # the menu bar says what each verb does
+    assert run_action.statusTip()
 
-    dialog = RunsPerDayDialog(None, runs_per_day=2, years=500)
+    # A run needs a record and a plan: either one alone is nothing to simulate.
+    assert run_action.isEnabled() is False
+    assert settings_action.isEnabled() is True  # the settings need neither
+    window.import_view.set_series(_downtime_series())
+    assert run_action.isEnabled() is False
+    first, second = _downtime_tasks()
+    window.activity_view.set_sequence(TaskSequence([first, second]))
+    assert run_action.isEnabled() is True
+    window.activity_view.set_sequence(TaskSequence())
+    assert run_action.isEnabled() is False
+    window.activity_view.set_sequence(TaskSequence([first]))
+
+    # Neither verb acts on the page the user happens to be on: tab 5 is where the
+    # settings belong and where the table appears.
+    asked = []
+    monkeypatch.setattr(
+        window.downtime_view,
+        "edit_simulation_settings",
+        lambda: asked.append("settings") or True,
+    )
+    monkeypatch.setattr(
+        window.downtime_view,
+        "run_simulation",
+        lambda: asked.append("run") or True,
+    )
+    window.tabs.setCurrentWidget(window.import_view)
+    assert window.show_simulation_settings() is True
+    assert window.tabs.currentWidget() is window.downtime_view
+    window.tabs.setCurrentWidget(window.activity_view)
+    assert window.run_simulation() is True
+    assert window.tabs.currentWidget() is window.downtime_view
+    assert asked == ["settings", "run"]
+    window.close()
+
+
+def test_the_simulation_settings_hold_a_run_with_help_on_every_entry(qapp):
+    """The four controls of a run, their defaults and what the sweep costs."""
+    from app.views.simulation_settings_dialog import SimulationSettingsDialog
+
+    dialog = SimulationSettingsDialog(None)
     try:
-        assert dialog.windowTitle() == "Downtime analysis"
+        assert dialog.windowTitle() == "Simulation Settings"
+        # The defaults: a thousand years, an hour a step, linked, once a day.
+        assert dialog.duration_spin.value() == 1000
+        assert dialog.duration_spin.minimum() == 1
+        assert dialog.duration_spin.maximum() == 100000
+        assert dialog.step_spin.value() == 60
+        assert dialog.step_spin.suffix() == " min"
+        assert dialog.linked_check.isChecked() is True
+        assert dialog.runs_spin.value() == 1
         assert dialog.runs_spin.minimum() == 1
         assert dialog.runs_spin.maximum() == 24
-        assert dialog.runs_spin.value() == 2
-        assert dialog.runs_per_day() == 2
+        assert dialog.settings() == SimulationSettings()
+
         # The hint counts the runs and names the hours before the user agrees.
-        assert "730 run(s)" in dialog.info_label.text()
-        assert "00:00 and 12:00" in dialog.info_label.text()
-        assert "500 simulated year(s)" in dialog.info_label.text()
-        dialog.runs_spin.setValue(1)  # the default: one start a day
-        assert dialog.runs_per_day() == 1
         assert "365 run(s)" in dialog.info_label.text()
         assert "at 00:00" in dialog.info_label.text()
-        dialog.runs_spin.setValue(24)  # one start an hour
+        assert "1000 simulated year(s)" in dialog.info_label.text()
+        dialog.runs_spin.setValue(2)
+        assert "730 run(s)" in dialog.info_label.text()
+        assert "00:00 and 12:00" in dialog.info_label.text()
+        dialog.runs_spin.setValue(24)
         assert "8760 run(s)" in dialog.info_label.text()
         assert "23:00" in dialog.info_label.text()
+        dialog.duration_spin.setValue(500)  # the cost follows the duration too
+        assert "500 simulated year(s)" in dialog.info_label.text()
+
+        # Every entry carries its help on hover, the field and its label alike.
+        for widget in (
+            dialog.duration_spin,
+            dialog.step_spin,
+            dialog.linked_check,
+            dialog.runs_spin,
+        ):
+            assert widget.toolTip()
+            label = dialog.form.labelForField(widget)
+            if label is not None:  # a checkbox is its own label
+                assert label.toolTip() == widget.toolTip()
+        assert dialog.info_label.toolTip()
+
+        dialog.step_spin.setValue(180)
+        dialog.linked_check.setChecked(False)
+        dialog.runs_spin.setValue(3)
+        assert dialog.settings() == SimulationSettings(
+            years=500, step_minutes=180, linked=False, runs_per_day=3
+        )
     finally:
         dialog.close()
         dialog.deleteLater()
 
 
+def test_the_settings_dialog_writes_the_run_controls(qapp, monkeypatch):
+    """An accepted dialog replaces the settings; a cancelled one changes nothing."""
+    from PySide6.QtWidgets import QDialog
+
+    from app.views.simulation_settings_dialog import SimulationSettingsDialog
+
+    window = MainWindow()
+    view = window.downtime_view
+    assert view.settings == SimulationSettings()
+
+    def accept(self) -> int:
+        self.duration_spin.setValue(50)
+        self.runs_spin.setValue(2)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(SimulationSettingsDialog, "exec", accept)
+    assert view.edit_simulation_settings() is True
+    assert view.settings.years == 50
+    assert view.settings.runs_per_day == 2
+
+    def reject(self) -> int:
+        self.duration_spin.setValue(700)
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SimulationSettingsDialog, "exec", reject)
+    assert view.edit_simulation_settings() is False
+    assert view.settings.years == 50  # the cancelled dialog wrote nothing
+    window.close()
+
+
+def test_the_settings_follow_the_record_and_a_restored_run(qapp):
+    """The step comes from the file's interval; a project's run brings its own."""
+    window = MainWindow()
+    view = window.downtime_view
+    assert view.settings.step_minutes == 60  # nothing loaded: an hour, as ever
+    view.set_inputs(_downtime_series(), TaskSequence(_downtime_tasks()))
+    assert view.settings.step_minutes == 60  # the interval of the file
+
+    restored = {
+        "start": {"month": 1, "day": 1, "hour": 12},
+        "years": 25,
+        "step_minutes": 60,
+        "linked": False,
+        "curve": 0,
+        "hours": [0, 12],
+        "runs": 730,
+        "n_ops": 2,
+        "steps": 100,
+        "censored": 0,
+        "curves": [],
+    }
+    assert view.set_run(restored) is False  # no curve: refused, the tab stays empty
+    assert view.settings.years == 1000  # and nothing was written
+
+    restored["curves"] = [
+        {
+            "downtime": [0.0, 1.0],
+            "probability": [0.0, 1.0],
+            "lower": [0.0, 1.0],
+            "upper": [0.0, 1.0],
+            "n": 730,
+        }
+    ]
+    assert view.set_run(restored) is True
+    assert view.settings == SimulationSettings(
+        years=25, step_minutes=60, linked=False, runs_per_day=2
+    )
+    window.close()
+
+
+def test_the_downtime_tab_no_longer_carries_the_run_controls(qapp):
+    """Years, step, linked and *Run* are the Simulation menu's, not the tab's."""
+    from PySide6.QtWidgets import QCheckBox, QPushButton, QSpinBox
+
+    window = MainWindow()
+    view = window.downtime_view
+    assert not hasattr(view, "years_spin")
+    assert not hasattr(view, "step_spin")
+    assert not hasattr(view, "linked_check")
+    assert not hasattr(view, "run_btn")
+    assert "Run" not in [button.text() for button in view.findChildren(QPushButton)]
+    assert not view.findChildren(QCheckBox)
+    assert not view.findChildren(QSpinBox)
+    # The hint says where the run lives now.
+    assert "Simulation > Run Simulation" in view.summary_label.text()
+    window.close()
+
+
 @needs_core
-def test_run_asks_how_many_runs_a_day_before_computing(qapp, monkeypatch):
-    """*Run* asks first: a cancelled dialog runs nothing, an answer sweeps it."""
+def test_run_simulation_sweeps_the_settings_without_a_dialog(qapp, monkeypatch):
+    """*Run Simulation* runs what the settings say: no dialog on the way."""
     window = MainWindow()
     view = window.downtime_view
     first, second = _downtime_tasks()
     view.set_inputs(_downtime_series(), TaskSequence([first, second]))
-    view.years_spin.setValue(20)
+    view.settings.years = 20
+    view.settings.runs_per_day = 3
 
-    monkeypatch.setattr(view, "_choose_runs_per_day", lambda: (False, 1))
-    assert view._run() is False  # cancelled: no simulation, no table
-    assert view.table.rowCount() == 0
-    assert view.hour_combo.count() == 0
-    assert view.date_edit.isEnabled() is False
+    asked = []
+    monkeypatch.setattr(
+        view, "edit_simulation_settings", lambda: asked.append("dialog") or True
+    )
+    assert view.run_simulation() is True
+    assert asked == []  # nothing was asked on the way
+    assert len(view._results) == 365 * 3
+    assert view._hours == [0, 8, 16]
 
-    requested = []
-    monkeypatch.setattr(view, "_choose_runs_per_day", lambda: (True, 3))
-    monkeypatch.setattr(view, "_sweep", lambda runs: requested.append(runs) or True)
-    assert view._run() is True
-    assert requested == [3]  # the answer is what was swept
+    # The same settings again are the same sweep; fewer years is another one.
+    view.settings.years = 5
+    assert view.run_simulation() is True
+    assert view._sweep_years == 5
+    assert view.settings.runs_per_day == 3  # the sweep kept its own choice
+
+    # A run without a record is refused by name and leaves the table alone.
+    view.set_inputs(None, TaskSequence([first]))
+    complaints = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
+    )
+    assert view.run_simulation() is False
+    assert complaints and "metocean" in complaints[0].lower()
     window.close()
+
 
 
 @needs_core
@@ -2526,7 +2796,7 @@ def test_a_sweep_computes_every_day_of_the_year_at_its_hours(qapp, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
     )
-    view.years_spin.setValue(20)
+    view.settings.years = 20
 
     assert view._sweep(2) is True  # twice a day: 00:00 and 12:00
     assert complaints == []
@@ -2608,7 +2878,7 @@ def test_downtime_tab_runs_a_coupled_pair(qapp, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
     )
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True  # the whole year, one start a day
     assert complaints == []
     # February is the month the pair has to wait out: start there.
@@ -2645,7 +2915,7 @@ def test_downtime_export_writes_the_table_as_csv(qapp, tmp_path, monkeypatch):
     assert view.export_button.isEnabled() is False
     assert view._export_table() is None
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.export_button.isEnabled() is True
     # A series built in memory has no folder: the proposal is the home folder.
@@ -2702,9 +2972,11 @@ def test_downtime_export_writes_the_table_as_csv(qapp, tmp_path, monkeypatch):
     assert view._export_table() is None
     assert view._default_export_path() == tmp_path / "downtime_install_turbine.csv"
 
-    # A plan change greys the button out again.
+    # A plan change keeps the table - it is what the analyst is reading - and the
+    # strip above it names what moved; the next run replaces the table.
     view.set_inputs(view.series, TaskSequence([first]))
-    assert view.export_button.isEnabled() is False
+    assert view.export_button.isEnabled() is True
+    assert view._stale_banner.isHidden() is False
     window.close()
 
 
@@ -2720,7 +2992,7 @@ def test_the_downtime_graph_draws_the_table_against_downtime(qapp, monkeypatch):
     assert view.chart_button.isEnabled() is False
     assert view._show_chart() is None
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.chart_button.isEnabled() is True
     dialog = view._show_chart()
@@ -2783,9 +3055,11 @@ def test_the_downtime_graph_draws_the_table_against_downtime(qapp, monkeypatch):
         # Another curve is another column of the same run, not a new simulation.
         runs = []
         sweeps = []
-        original = view._run
+        original = view.run_simulation
         original_sweep = view._sweep
-        monkeypatch.setattr(view, "_run", lambda: runs.append(1) or original())
+        monkeypatch.setattr(
+            view, "run_simulation", lambda: runs.append(1) or original()
+        )
         monkeypatch.setattr(
             view, "_sweep", lambda runs=1: sweeps.append(runs) or original_sweep(runs)
         )
@@ -2837,12 +3111,14 @@ def test_the_downtime_graph_draws_the_table_against_downtime(qapp, monkeypatch):
 
 
 @needs_core
-def test_a_refused_run_or_a_new_plan_closes_the_downtime_graph(qapp, monkeypatch):
+def test_a_refused_run_closes_the_downtime_graph_and_a_new_plan_keeps_it(
+    qapp, monkeypatch
+):
     window = MainWindow()
     view = window.downtime_view
     first, second = _downtime_tasks()
     view.set_inputs(_downtime_series(), TaskSequence([first, second]))
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     dialog = view._show_chart()
     assert dialog.isVisible() is True
@@ -2852,16 +3128,18 @@ def test_a_refused_run_or_a_new_plan_closes_the_downtime_graph(qapp, monkeypatch
         QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
     )
     # The model reads the record's own interval: 30 min is not one of its steps.
-    view.step_spin.setValue(30)
+    view.settings.step_minutes = 30
     assert view._sweep(1) is False
     assert dialog.isVisible() is False
     assert complaints and "1 h apart" in complaints[0]
 
-    # The graph also goes with the plan it was run for: another sequence is
-    # another set of columns, so the window is closed rather than left stale.
+    # The graph also stays with the run it was drawn for: another plan is named in
+    # the strip above the table, not a reason to close the picture.
     assert view._show_chart().isVisible() is True
     view.set_inputs(view.series, TaskSequence([first]))
-    assert dialog.isVisible() is False
+    assert dialog.isVisible() is True
+    assert view._stale_banner.isHidden() is False
+    assert 'task "Install turbine" was removed' in view._stale_detail.text()
     window.close()
 
 
@@ -2880,7 +3158,7 @@ def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch
     assert view._export_monthly() is None
     assert view._default_monthly_path().name == "monthly_install_turbine.csv"
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.monthly_export_button.isEnabled() is True
 
@@ -2924,9 +3202,11 @@ def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch
     )
     assert view._export_monthly() is None
 
-    # A plan change greys the buttons out again.
+    # A plan change keeps the table and its two buttons; the strip above the table
+    # says the plan behind it moved.
     view.set_inputs(view.series, TaskSequence([first]))
-    assert view.monthly_export_button.isEnabled() is False
+    assert view.monthly_export_button.isEnabled() is True
+    assert view._stale_banner.isHidden() is False
     window.close()
 
 
@@ -2944,7 +3224,7 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
     assert view.daily_curves(daily.DOWNTIME_METRIC) is None
     assert view.daily_curves("no such metric") is None
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.daily_button.isEnabled() is True
     # The scope offers the whole project first, then every task in plan order.
@@ -2954,6 +3234,12 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
     try:
         assert dialog.isVisible() is True
         assert dialog.tab is view
+        # No method of the window may shadow a Qt virtual: Qt calls
+        # QPaintDevice.metric() itself while painting the window, so an override
+        # of that name raised a TypeError as soon as the graph was drawn.
+        assert "metric" not in vars(daily_chart.DailyChartDialog)
+        assert dialog.metric_name() == daily.DOWNTIME_METRIC
+        assert dialog.scope() == 0
         assert [
             dialog.metric_combo.itemText(index)
             for index in range(dialog.metric_combo.count())
@@ -3060,12 +3346,14 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
 
 
 @needs_core
-def test_a_refused_run_or_a_new_plan_closes_the_daily_graph(qapp, monkeypatch):
+def test_a_refused_run_closes_the_daily_graph_and_a_new_plan_keeps_it(
+    qapp, monkeypatch
+):
     window = MainWindow()
     view = window.downtime_view
     first, second = _downtime_tasks()
     view.set_inputs(_downtime_series(), TaskSequence([first, second]))
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     dialog = view._show_daily_chart()
     assert dialog.isVisible() is True
@@ -3075,15 +3363,152 @@ def test_a_refused_run_or_a_new_plan_closes_the_daily_graph(qapp, monkeypatch):
         QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
     )
     # The model reads the record's own interval: 30 min is not one of its steps.
-    view.step_spin.setValue(30)
+    view.settings.step_minutes = 30
     assert view._sweep(1) is False
     assert dialog.isVisible() is False
     assert complaints and "1 h apart" in complaints[0]
 
-    # The graph also goes with the plan it was run for.
+    # The graph also stays with the run it was drawn for: another plan is named in
+    # the strip above the table, not a reason to close the picture.
     assert view._show_daily_chart().isVisible() is True
     view.set_inputs(view.series, TaskSequence([first]))
-    assert dialog.isVisible() is False
+    assert dialog.isVisible() is True
+    assert view._stale_banner.isHidden() is False
+    window.close()
+
+
+# -- the strip that says a run is older than its inputs ----------------------
+
+
+@needs_core
+def test_the_strip_names_the_settings_that_moved_since_the_run(qapp):
+    """The table stays and the strip above it says which control moved."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    # Nothing has been run, so nothing can be out of date.
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+
+    view.settings.years = 50
+    assert view.run_simulation() is True
+    assert view._stale_banner.isHidden() is True  # the table is the run it describes
+
+    # The settings dialog's OK writes the settings in one go: the table the analyst
+    # is reading stays, and the strip names every control that moved, in the tab's
+    # own words - with the starts the new choice would compute.
+    view.set_settings(
+        SimulationSettings(years=60, step_minutes=60, linked=False, runs_per_day=2)
+    )
+    assert view._stale_banner.isHidden() is False
+    detail = view._stale_detail.text()
+    assert "simulated years 50 -> 60" in detail
+    assert "mode linked (influence periods) -> independent baseline" in detail
+    assert "runs a day 1 -> 2 (00:00 and 12:00)" in detail
+    assert "timestep" not in detail  # the record's interval, and it did not move
+    assert view.table.rowCount() > 0  # the old table is still there to read
+
+    # The strip's own button runs those settings, and the warning goes with the
+    # table it was warning about.
+    assert view._stale_button.text() == "Run Simulation"
+    view._stale_button.click()
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+    assert view._sweep_years == 60
+    assert view._hours == [0, 12]
+    window.close()
+
+
+@needs_core
+def test_the_strip_names_what_moved_in_the_record_and_the_plan(qapp):
+    """Every input of a run is named: a task, a task's limit, the record itself."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    view.settings.years = 20
+    assert view.run_simulation() is True
+    assert view._stale_banner.isHidden() is True
+
+    # A limit edited in the Activities tab, named with the field that moved.
+    first.max_wind = 25.0
+    view.set_inputs(view.series, view.sequence)
+    assert view._stale_banner.isHidden() is False
+    assert 'task "Export cable": maximum wind 20 -> 25 m/s' in view._stale_detail.text()
+
+    # Another plan: the task that went is named.
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert 'task "Install turbine" was removed' in view._stale_detail.text()
+
+    # Another record: the run read the old one, and the strip says which was which.
+    view.set_inputs(_downtime_series(periods=720), view.sequence)
+    detail = view._stale_detail.text()
+    assert (
+        "the metocean record is another one: 720 sample(s) of 60 min "
+        "(was 8,784 sample(s) of 60 min)" in detail
+    )
+    assert view.table.rowCount() > 0  # still the table of the run on screen
+
+    # The same samples built again are the same record - the strip compares the
+    # numbers, not the object - so only the plan still differs.
+    view.set_inputs(_downtime_series(), view.sequence)
+    detail = view._stale_detail.text()
+    assert "the metocean record" not in detail
+    assert 'task "Install turbine" was removed' in detail
+
+    # Running again answers for all of them at once, and the strip goes.
+    assert view.run_simulation() is True
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+    window.close()
+
+
+@needs_core
+def test_a_restored_run_is_older_than_what_moves_after_it(qapp):
+    """A project's stored table is a run too: the strip compares against it."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    assert view.set_run(
+        {
+            "start": {"month": 1, "day": 1, "hour": 0},
+            "years": 25,
+            "step_minutes": 60,
+            "linked": True,
+            "curve": 0,
+            "hours": [0],
+            "runs": 365,
+            "n_ops": 2,
+            "steps": 100,
+            "censored": 0,
+            "curves": [
+                {
+                    "downtime": [0.0, 1.0],
+                    "probability": [0.0, 1.0],
+                    "lower": [0.0, 1.0],
+                    "upper": [0.0, 1.0],
+                    "n": 365,
+                }
+            ],
+        }
+    ) is True
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+
+    # The inputs the file came back with are its reference point: a plan edited
+    # over a restored table is named above it, like any other run.
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert 'task "Install turbine" was removed' in view._stale_detail.text()
+    assert view._stale_banner.isHidden() is False
+
+    # *Run Simulation* replaces the stored table with a computed one.
+    assert view.run_simulation() is True
+    assert view._restored is None
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
     window.close()
 
 

@@ -95,7 +95,9 @@ without a screen (a CI container) is it honoured.
 
 Workflow: import a metocean CSV (tab 1), read its monthly range table and exceedance
 graph (tab 2), its joint Hs / Tp table (tab 3), plan the activities (tab 4), then run
-(tab 5).
+**Simulation > Run Simulation** and read the table of tab 5. The run's controls - the
+simulated years, the timestep, the linked mode and the runs a day - are edited in
+**Simulation > Simulation Settings**, beside the *Activities* menu.
 
 ### One project file (`.mopr`)
 
@@ -105,10 +107,11 @@ plan (`TaskSequence.to_dict()`) and the downtime run - its controls and the ECDF
 percentiles of every curve. *File > Open project* puts the three back on screen in the
 order the tabs need them, and nothing is simulated: the table is the one the run that
 wrote the file produced, so it shows even on a machine without the core library, and the
-controls come back so one press of *Run* reproduces the sweep. The monthly diagnostics
+controls come back - in the Simulation settings dialog too - so one press of
+*Run Simulation* reproduces the sweep. The monthly diagnostics
 and the daily graph need the simulated years themselves and are not kept - the tab says
-so until *Run* is pressed. The document is plain JSON, so it can be read, diffed and
-mailed; `PROJECT_VERSION` is refused by name ("written by a newer version") rather than
+so until *Run Simulation* is pressed. The document is plain JSON, so it can be read, diffed
+and mailed; `PROJECT_VERSION` is refused by name ("written by a newer version") rather than
 guessed at. Saving an empty window is allowed: a block the session does not have is
 `null`.
 
@@ -149,8 +152,9 @@ one place. The toolbar's **Task edit** frame adds, duplicates (the copy is place
 source and linked to it), removes and moves the selected task up / down - a glyph per
 button, with the sentence it would have said kept in the tooltip. The plan's own file
 verbs are in the **Activities** menu beside *Metocean data*: *Open Sequence* reads a
-JSON plan into the three views and *Save Sequence* writes the one on screen, so it stays
-greyed out while the tab holds no task and wakes up as soon as one is added or loaded.
+JSON plan into the three views and **brings this tab to the front** once the file is on
+it, and *Save Sequence* writes the one on screen, so it stays greyed out while the tab
+holds no task and wakes up as soon as one is added or loaded.
 The time axis is **elapsed planned hours only** - a plan, not a weather-dependent
 duration - and the status line always says what the plan is or why it cannot be made.
 
@@ -217,6 +221,11 @@ says what was read and edits it, the menu says what is done with the file:
 - **Headers & data rows** — re-open the first-lines window for the file on screen,
   then reload it.
 - **Save Metocean data** — write the edited table to a CSV (see below).
+
+All three act on the record tab 1 shows, so once an item has done its work the
+window switches to **tab 1** — a file read or a table written is shown there, not on
+whichever page the menu was used from. A cancelled dialog or a refused file leaves
+the current page alone.
 
 The last two act on a record, so they stay greyed out until one is loaded — a failed
 load leaves them disabled, and *Import Data* is the way back. The **Metocean file** box
@@ -306,8 +315,8 @@ The result is flagged rather than silently believed: the validation summary carr
 a warning naming how many of the grid's samples are interpolated, the status line
 says *interpolated to a 1 h grid*, and *Save Metocean data* proposes `<file>_h.csv`
 instead of `<file>_rd.csv`. The imported file is never touched, and **Use original
-record** switches back. Because the record really is hourly, the Downtime tab then
-starts at a **Step** of 60 min, so a 4 h operation counts as four steps instead of
+record** switches back. Because the record really is hourly, the Simulation settings then
+start at a **Step** of 60 min, so a 4 h operation counts as four steps instead of
 one. The button is enabled only when it has something to do: a record already hourly
 or finer is left alone (decimation is a different decision), as is a record with
 validation errors — a gap has to be decided about before anything is interpolated —
@@ -447,17 +456,24 @@ leaves the plain table and no legend.
 
 
 **Downtime (tab 5)** runs the **linked model** of the thesis (section 6.3) over the whole
-**sequence** instead of one task at a time. **Run** asks how many **runs a day** to compute
-(1 - 24, so twice a day means 00:00 and 12:00, three times 00:00, 08:00 and 16:00) and then
-sweeps **the whole year** at those hours, from 00:00 to the end of 31 December - one run per
+**sequence** instead of one task at a time. Its verbs are in the **Simulation** menu beside
+*Activities*: **Simulation Settings...** holds the four controls of a run - the simulated
+**years**, the **step**, **Linked** and how many **runs a day** to compute (1 - 24, so twice
+a day means 00:00 and 12:00, three times 00:00, 08:00 and 16:00) - and **Run Simulation**
+sweeps **the whole year** at those hours, from 00:00 to the end of 31 December: one run per
 day and hour (a non-leap year, so every date maps to exactly one timestep; 365 runs for one a
-day, 8760 for one an hour). The runs are kept, so the **start date** calendar beside *Run*
+day, 8760 for one an hour). Both bring this tab to the front, because it is where the settings
+and the run belong, and *Run Simulation* stays greyed out until there is both a record and a
+plan to run. The runs are kept, so the **start date** calendar
 offers exactly the year that was computed and the **hour** picker beside it exactly the hours
 of the sweep: choosing another day or hour only re-reads that run - no second simulation.
 **Years** is the number of simulated years, which is also the number of samples; **Step** is
 the length of one timestep in minutes and starts at the interval of the imported file,
 because a 3-hourly hindcast is naturally a 3-hour model — unless the import tab has put the
-record on a 1 h grid, when it starts at 60. **Curve** chooses what the table describes: the
+record on a 1 h grid, when it starts at 60. A dialog entry carries its help on hover, on the
+field and on its label, and the line under the four says what the choice costs
+(`730 run(s): every day of the year at 00:00 and 12:00, 1000 simulated year(s) each.`).
+**Curve** chooses what the table describes: the
 total downtime of the sequence (the default), the project duration, or the downtime of a
 single task. The table lists the downtime against
 its **cumulative probability**, with the **95 % Dvoretzky-Kiefer-Wolfowitz band** of
@@ -467,6 +483,16 @@ and the lines under the table state them with the ends of their band. Below it, 
 time (with its standard deviation) per calendar month, and the log states the model all
 of it came from: every operation with its duration, its predecessor and the influence
 periods of that pair.
+
+The table is **not thrown away when an input moves**: it belongs to the settings, the record
+and the plan it was computed with, so editing a task, importing another file or changing a
+setting leaves it - and its graph - on screen, and an **amber strip** above it names what
+moved (`simulated years 1000 -> 500`, `task "Install turbine": maximum wind 20 -> 25 m/s`,
+`the metocean record is another one: ...`). The strip carries its own **Run Simulation**
+button, which replaces the table and the strip together; re-ordering the tasks is
+deliberately not a change (the same graph is the same downtime), and neither is a record
+rebuilt from the same numbers, while a filled gap or a resampled grid is one.
+
 
 **Linked** (on by default) is section 6.3: a finished operation forces the operations
 that follow it to be workable for the influence period drawn from the record's own
@@ -628,6 +654,10 @@ record, the same plan (task for task, `to_dict()` against `to_dict()`) and the s
 an empty window writes `null` blocks, and a file with another version, a wrong block type, a
 missing frame or a malformed curve is refused by name instead of half-loaded (the curve case
 leaves the project open with an empty table).
+`tests/test_gui_smoke.py` pins the menus as well: the **Simulation** menu sits after
+*Activities*, *Run Simulation* wakes up only when there is both a record and a plan, the
+settings dialog holds the four controls with help on every field and its label, and the
+Downtime tab no longer carries a years / step / linked / *Run* control of its own.
 
 ## Notes / limitations
 
