@@ -121,18 +121,28 @@ jobs:
           pattern: release-*
           merge-multiple: true
 
-      # One checksum list for all platforms: the per-run additions are merged the
-      # same way make_release.py merges them inside a single checkout.
-      - name: Merge the checksums
+      # The checksum list is computed from the archives this run downloaded, not
+      # taken from the per-artifact SHA256SUMS.txt: that file is committed to the
+      # repository, so every artifact carries a copy of it at the same relative
+      # path and download-artifact overwrites rather than merges them - the list
+      # that survived described a local build, not this one, and lost macOS.
+      - name: Checksums of the downloaded archives
         shell: bash
         run: |
-          mapfile -t archives < <(find artifacts \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
+          version="${GITHUB_REF_NAME#v}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="${{ inputs.version }}"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          packages="artifacts/v$version"
+          mapfile -t archives < <(find "$packages" \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
           if [ "${#archives[@]}" -eq 0 ]; then
             echo "no archive was built - nothing to publish" >&2
             exit 1
           fi
           printf 'archive: %s\n' "${archives[@]}"
-          find artifacts -name SHA256SUMS.txt -exec cat {} + | sort -k2 -u > SHA256SUMS.txt
+          ( cd "$packages" && find . \( -name '*.zip' -o -name '*.tar.gz' \) |
+              sort | xargs sha256sum | sed 's|\./||' ) > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       # Idempotent: the first run creates the release, a later re-run replaces
@@ -144,11 +154,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            version="${{ inputs.version }}"
-          fi
-          mapfile -t files < <(find artifacts \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
+          version="$VERSION"
+          mapfile -t files < <(find "artifacts/v$version" \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release v$version exists - uploading what this run built"
             gh release upload "v$version" --repo "$GITHUB_REPOSITORY" --clobber \
