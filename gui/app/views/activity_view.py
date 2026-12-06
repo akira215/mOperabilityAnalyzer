@@ -18,13 +18,19 @@ which is the only way a plan stays believable while it is being shaped.
 The plan drawn here is *elapsed planned hours*: no weather downtime is included. The
 weather is what the Results tab estimates per task, and the gap between the two is the
 point of the exercise.
+
+The plan's own file verbs are in the **Activities** menu beside *File* and
+*Metocean data* (*Open Sequence*, *Save Sequence*): the tab holds the tasks, the menu
+holds what is done with the file, ``sequenceChanged`` tells the window whether there
+is a plan to write, and ``sequenceOpened`` tells it a plan file was just read - which
+is how the tab comes to the front when the user asks for a sequence from the menu.
 """
 from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -78,6 +84,16 @@ EMPTY_MESSAGE = (
 
 class ActivityView(QWidget):
     """The Activities tab: shape a sequence, read its plan, hand the tasks to Results."""
+
+    #: Emitted whenever the tab's sequence is rebuilt - a task added, duplicated,
+    #: removed, moved or linked, a plan opened, a project restored or emptied - so
+    #: the window's menu can follow "does the tab hold a plan".
+    sequenceChanged = Signal(object)  # emits the TaskSequence now on the tab
+
+    #: Emitted once a plan file has been read into the three views - ``_open_plan``
+    #: only, because a task added by hand or a project restored is no file being
+    #: opened - so the window can bring the tab that shows it to the front.
+    sequenceOpened = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -159,12 +175,14 @@ class ActivityView(QWidget):
         layout.addWidget(self.state)
 
     def _build_toolbar(self) -> QHBoxLayout:
-        """Two titled frames of small buttons, then the plan file.
+        """Two titled frames of small buttons - the task verbs and the zoom.
 
         The task buttons carry a glyph instead of a word (see :mod:`.icons`): five of
         them spelled out would take the width of the Gantt they sit above. Nothing is
         lost by it - the tooltip says what a button does in a sentence, and its
-        accessible name is what a screen reader (and a test) reads.
+        accessible name is what a screen reader (and a test) reads. The plan's file
+        verbs are not here: *Open Sequence* / *Save Sequence* are in the Activities
+        menu, so the strip stays about the plan rather than about a file.
         """
         tint = self.palette().color(QPalette.ColorRole.ButtonText)
         self.add_button = self._tool_button(
@@ -230,19 +248,10 @@ class ActivityView(QWidget):
             "Zoom", (self.zoom_out_button, self.zoom_in_button, self.fit_button)
         )
 
-        self.load_button = self._button(
-            "Open plan...", self._open_plan, "Load a task sequence saved earlier."
-        )
-        self.save_button = self._button(
-            "Save plan...", self._save_plan, "Write the sequence to a JSON plan file."
-        )
-
         bar = QHBoxLayout()
         bar.addWidget(edit_group)
         bar.addWidget(zoom_group)
         bar.addStretch(1)
-        bar.addWidget(self.load_button)
-        bar.addWidget(self.save_button)
         return bar
 
     @staticmethod
@@ -315,6 +324,9 @@ class ActivityView(QWidget):
             self.table.clearSelection()
             self.detail.set_task(None)
             self._update_state(message)
+        # Every structural change passes through here, so this is the one place the
+        # rest of the application hears about a plan that appeared or went away.
+        self.sequenceChanged.emit(self.sequence)
 
     def _select_uid(self, uid: str | None) -> None:
         """Make ``uid`` the task the table, the Gantt and the panel all show."""
@@ -527,7 +539,21 @@ class ActivityView(QWidget):
             message=f'"{source_name}" now comes before "{target_name}" - {kind.label}.',
         )
 
-    # -- the plan file -----------------------------------------------------
+    # -- what the Activities menu does --------------------------------------
+
+    def open_sequence(self) -> None:
+        """*Open Sequence*: read a JSON plan into all three views.
+
+        The tab carries no *Open plan...* button any more: the file dialog is the
+        same one, reached from the menu bar beside *Metocean data*. A plan that is
+        read comes to the front of the window as well (``sequenceOpened``): the tab
+        is what the user asked the file for.
+        """
+        self._open_plan()
+
+    def save_sequence(self) -> None:
+        """*Save Sequence*: write the sequence to a chosen JSON plan file."""
+        self._save_plan()
 
     def _open_plan(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open task plan", "", PLAN_FILTER)
@@ -539,6 +565,10 @@ class ActivityView(QWidget):
             QMessageBox.warning(self, "Cannot open plan", str(exc))
             return
         self.set_sequence(sequence, message=f"Opened {Path(path).name}.")
+        # The plan is on all three views by now, so the loaded file is announced -
+        # the window brings this tab forward with it, since a user who opens a
+        # sequence from the menu asked to look at one.
+        self.sequenceOpened.emit()
 
     def _save_plan(self) -> None:
         path, _ = QFileDialog.getSaveFileName(

@@ -7,10 +7,10 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
 ## Tables and colour
 
 - **The look of a table lives in one module**: `views/range_table.py` (`format_bound()`, the rule width,
-  the step limits, `LeftRuleDelegate`) and `views/heat.py` (blue ramp, alpha `HEAT_GAMMA = 0.5` of the
-  cell over that table's largest share, `HeatTintMixin` mixed in *before* `QAbstractTableModel`). A 0 %
-  cell, an empty month and a non-share column stay plain, so "no data" never looks like a colour;
-  toggling emits one `dataChanged`.
+  the step limits, `LeftRuleDelegate`) and `views/heat.py` (the `HeatPalette` registry, `HEAT_GAMMA = 0.5`
+  alpha of the cell over that table's largest share, `HeatTintMixin` mixed in *before*
+  `QAbstractTableModel`). A 0 % cell, an empty month and a non-share column stay plain, so "no data"
+  never looks like a colour; toggling the tint or the palette emits one `dataChanged`.
 - **The Hs-Tp table is the range table crossed**: only samples carrying **both** values, counted with
   one flat `np.bincount(rows * tp_count + columns)`, margins derived from that matrix; the total column
   moves (`total_column()`); a Tp column publishes bounds and caption roles because `HsTpHeader` paints
@@ -43,6 +43,47 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   A coupled pair is the one relation painted in `COUPLED_COLOR`, dot to padlock, because red names what
   it does (no wait allowed), not an error; its source row comes from `coupled_sources()`.
 
+## Menus, tabs and the strip
+
+- **A tab keeps its document and its edits; the menu bar keeps the file verbs**: `&Metocean data` and
+  `&Activities` (both right after `&File`) call thin public wrappers (`import_data` / `choose_layout` /
+  `save_table`, `open_sequence` / `save_sequence`) over each tab's private handlers, so no tab shows a
+  file button and `import_view.path_edit` is read-only (`setText` still works in tests).
+- **A menu item that did something brings its tab forward, a cancelled one does not**: the Metocean
+  wrappers emit `ImportView.recordShown` only when a record was built or a table written, and
+  `ActivityView.sequenceOpened` only when a plan file was read, so `MainWindow._show_metocean_tab` /
+  `_show_activity_tab` never move the page for a dialog the user backed out of.
+- **One *Edit* frame beside the mapping, each button greyed with its reason**: *Fill gaps* / *Undo*,
+  *Resample to 1 h* / *Use original record*, *Remove Negatives* - `gap_fill_refusal()` and
+  `_interpolated_view_reason()` are what disables them, and a derived record keeps saying so (a warning
+  row, a status count, `_filled` / `_h`).
+- ***Simulation* holds the run**: *Simulation Settings...* opens `SimulationSettingsDialog` (four fields,
+  a cost line refreshed by both spins, a tooltip on every widget *and* its form label) and *Run
+  Simulation* sweeps the tab's settings; both switch to the Downtime tab first.
+- ***Settings* holds the look**: `&Settings` sits after `&Simulation` with *Heatmap...*, which opens
+  `HeatmapColorsDialog` over the window; a Sequential / Diverging combo refills a `QListWidget` whose
+  entries carry a swatch icon (`palette_swatch()` paints the ramp on `Base` with the same alpha ramp)
+  and the palette **key** in `UserRole`. Only `Accepted` is applied
+  (`MainWindow.set_heatmap_palette` -> both views -> model + `HeatScale`), so Cancel changes nothing;
+  the dialog is built per use and `deleteLater()`ed, and the action's tooltip names the palette on
+  screen.
+- ***Help* is the application about itself**: `&Help` closes the bar - *About* (`AboutDialog`: icon
+  beside a bold name, `Version <app.__version__>` and `Author: <AUTHOR>` beneath it, then a read-only
+  frameless `QTextBrowser` of `PURPOSE_PARAGRAPHS` with a blank line between the paragraphs),
+  *Licence* (`LicenceDialog`: the shipped `LICENSE` in a monospace `NoWrap` viewer - the file's path
+  is *not* shown, only a `Searched for LICENSE ...` hint when it was not found - or a sentence saying
+  the file is missing), and the two links out through `_open_url` -> `QDesktopServices`. Read and
+  close, so the dialogs are built, `exec()`ed and dropped, and nothing is applied; every item is live
+  from the first second because none of them needs a record, a plan or a run. Naming inside the
+  dialogs avoids Qt's own (`name_label`, `version_label`, `author_label`, `summary`, `viewer`,
+  `path_label`).
+- **The staleness strip is amber, above the table, and shown only when it has something to say**:
+  `DowntimeView._build_stale_banner()` puts a bold title, a detail label (which repeats `STALE_LEAD`
+  above the lines) and a hint in one frame beside a *Run Simulation* button - `#fdf3d7` fill,
+  `#e0b642` border, `#6b4a00` label text - with `setAttribute(Qt.WA_StyledBackground)`, because a
+  stylesheet's `background-color` does not paint a plain `QWidget`; `_refresh_stale()` hides it (not
+  empties it) when `changes()` returns nothing, so the table keeps its place.
+
 ## Icons and toolbars
 
 - **A glyph is painted in code; the words it replaced live in the tooltip**: `views/icons.py` draws
@@ -50,3 +91,23 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   DPR 2, in `QPalette.ButtonText` - so an icon-only button is crisp on a 4K screen, follows a dark
   theme, and needs neither a shipped file nor a desktop icon theme. What the button no longer says, it
   keeps twice: `toolTip()` for the mouse and `setAccessibleName()` for the screen reader.
+- **Every leaf item of the menu bar carries a glyph; no title does**: `MENU_ICONS` holds sixteen named
+  drawings (`menu_icon(name)`), `MainWindow._apply_menu_icons()` holds the one table of
+  (action, name) pairs, and the bar therefore says twice what an item does. A title stays a word -
+  a picture beside it would only repeat it - and the icon column is all-or-none per menu, so no label
+  is ever shifted sideways. Glyphs differ by **silhouette**, not by detail: strokes only, ≤ ~7 per
+  glyph, nothing filled, everything inside the 4.0 - 28.0 band of the grid (a menu asks for 16 px,
+  where 2 px apart is 1 px of white and anything finer merges).
+- **The disabled state is painted, not faded**: Qt greys a Normal pixmap down to ~1.8:1, where a
+  1.5 px stroke is a smudge. `_icon()` therefore renders `QIcon.Mode.Disabled` pixmaps of its own from
+  `menu_disabled_color()` / `default_disabled_color()`, i.e. `QPalette.Disabled/Text` lifted by
+  `readable()` to `DISABLED_CONTRAST = 3.0` (WCAG) against `menu_background()` / `Button`. The colour
+  is *greyed by the palette, not by Qt*, so a greyed entry still looks greyed - only legibly.
+- **A palette change repaints the bar**: colour on a pixmap cannot follow a theme, and PySide6 gives a
+  `QIconEngine` no palette, so `MainWindow.changeEvent` catches `ApplicationPaletteChange` /
+  `PaletteChange` and rebuilds the sixteen icons - guarded by `hasattr(self, "update_action")` (the
+  event arrives before the bar exists) and by remembering the last `(menu, disabled)` pair, since Qt
+  sends the event generously and a rebuild is ~320 small pixmaps. Any new icon source must stay inside
+  this module: no `QStyle.standardIcon`, no `QIcon.fromTheme`, no bundled set (nothing to attribute,
+  `res/` stays the application's identity).
+

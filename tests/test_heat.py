@@ -8,16 +8,29 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtGui import QPalette
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
 from app.views.heat import (
+    DEFAULT_PALETTE,
+    DIVERGING,
+    DIVERGING_PALETTES,
     HEAT_COLOR,
     HEAT_GAMMA,
     HEAT_MAXIMUM_ALPHA,
+    HEAT_PALETTES,
+    SEQUENTIAL,
+    SEQUENTIAL_PALETTES,
+    HeatPalette,
     HeatScale,
+    HeatTintMixin,
+    find_palette,
     heat_alpha,
     heat_colour,
+    heat_fraction,
+    palette_colour,
+    palettes_for,
     percentage_maximum,
 )
 
@@ -134,3 +147,158 @@ def test_the_legend_draws_the_ramp_it_describes(qapp):
     assert scale.sizeHint().width() > scale.minimumSizeHint().width()
     scale.deleteLater()
     qapp.processEvents()
+
+
+def test_both_kinds_offer_at_least_five_palettes():
+    """Every palette is well formed, and the two kinds can be told apart."""
+    assert len(SEQUENTIAL_PALETTES) >= 5
+    assert len(DIVERGING_PALETTES) >= 5
+    assert HEAT_PALETTES == SEQUENTIAL_PALETTES + DIVERGING_PALETTES
+    assert palettes_for(SEQUENTIAL) is SEQUENTIAL_PALETTES
+    assert palettes_for(DIVERGING) is DIVERGING_PALETTES
+    # An unknown kind falls back to the scales that suit any table.
+    assert palettes_for("no-such-kind") is SEQUENTIAL_PALETTES
+
+    keys = [palette.key for palette in HEAT_PALETTES]
+    names = [palette.name for palette in HEAT_PALETTES]
+    assert len(set(keys)) == len(keys)  # the dialog stores the key, so it is unique
+    assert len(set(names)) == len(names)
+    assert {palette.kind for palette in SEQUENTIAL_PALETTES} == {SEQUENTIAL}
+    assert {palette.kind for palette in DIVERGING_PALETTES} == {DIVERGING}
+    for palette in HEAT_PALETTES:
+        assert palette.stops  # a palette without a colour paints nothing
+        # A stop is a colour the ramp can be painted with, not a typo.
+        assert all(QColor(stop).isValid() for stop in palette.stops)
+        assert find_palette(palette.key) is palette
+    assert find_palette("no-such-palette") is None
+
+    # The default is the held blue as a single stop, so the default ramp is flat.
+    assert DEFAULT_PALETTE.kind == SEQUENTIAL
+    assert DEFAULT_PALETTE.stops == ("#1f77b4",)
+    assert HEAT_COLOR.name() == DEFAULT_PALETTE.stops[0]
+
+
+def test_a_palette_is_interpolated_between_its_stops():
+    """The ends are the stops themselves, the middle lies between them."""
+    palette = find_palette("greens")
+    first, last = palette.stops[0], palette.stops[-1]
+    assert palette_colour(palette, 0.0).name() == first
+    assert palette_colour(palette, 1.0).name() == last
+    # Anything outside 0-1 is clamped: a dirty number never leaves the ramp.
+    assert palette_colour(palette, -3).name() == first
+    assert palette_colour(palette, 7).name() == last
+    assert palette_colour(palette, float("nan")).name() == first
+    assert palette_colour(palette, "abc").name() == first
+
+    # Halfway along a two-colour ramp is the average of the two ends.
+    low, high = QColor(first), QColor(last)
+    middle = palette_colour(palette, 0.5)
+    for channel in ("red", "green", "blue"):
+        average = (getattr(low, channel)() + getattr(high, channel)()) / 2
+        assert getattr(middle, channel)() == pytest.approx(average, abs=1)
+
+    # A three-stop diverging palette meets exactly on its neutral middle.
+    diverging = find_palette("rdbu")
+    assert palette_colour(diverging, 0.5).name() == diverging.stops[1]
+    assert palette_colour(diverging, 0.0).name() == diverging.stops[0]
+    assert palette_colour(diverging, 1.0).name() == diverging.stops[-1]
+
+    # A one-stop palette is that colour everywhere; ``None`` means the default.
+    assert palette_colour(DEFAULT_PALETTE, 0.0).name() == "#1f77b4"
+    assert palette_colour(DEFAULT_PALETTE, 1.0).name() == "#1f77b4"
+    assert palette_colour(None, 1.0).name() == HEAT_COLOR.name()
+    empty = HeatPalette("empty", "Empty", SEQUENTIAL, ())
+    assert palette_colour(empty, 0.5).name() == HEAT_COLOR.name()
+
+
+def test_the_palette_changes_the_hue_and_never_the_ramp():
+    """Every palette shares the square-root opacity; only the colour laid differs."""
+    assert heat_fraction(0.0, 50.0) is None
+    assert heat_fraction(None, 50.0) is None
+    assert heat_fraction("abc", 50.0) is None
+    assert heat_fraction(80.0, 50.0) == 1.0  # clamped like the opacity
+    assert heat_fraction(12.5, 50.0) == 0.25
+
+    expected = round(0.5**0.5 * HEAT_MAXIMUM_ALPHA)
+    for palette in HEAT_PALETTES:
+        assert heat_colour(25.0, 50.0, palette).alpha() == expected
+    assert heat_alpha(25.0, 50.0) == expected  # the opacity ignores the palette
+
+    # The default is the held blue, byte for byte, with and without the argument.
+    plain = heat_colour(50.0, 50.0)
+    explicit = heat_colour(50.0, 50.0, DEFAULT_PALETTE)
+    assert plain.name() == explicit.name() == HEAT_COLOR.name()
+    assert plain.alpha() == explicit.alpha() == HEAT_MAXIMUM_ALPHA
+    # Another palette keeps the place on the ramp but not the colour.
+    greens = heat_colour(50.0, 50.0, find_palette("greens"))
+    assert greens.name() == find_palette("greens").stops[-1]
+    assert greens.alpha() == plain.alpha()
+
+
+class _OneCellModel(HeatTintMixin, QAbstractTableModel):
+    """A one-cell model: enough to see what the mixin asks the view to repaint."""
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else 1
+
+    def columnCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else 1
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.BackgroundRole:
+            return self.cell_background(0.5 * self.heat_maximum)
+        return None
+
+
+def test_a_model_recolours_without_resetting_the_table(qapp):
+    """A palette change repaints the backgrounds; the model is never reset."""
+    model = _OneCellModel()
+    assert model.heat_palette is DEFAULT_PALETTE
+    assert model.cell_background(1.0) is None  # no maximum yet, so no tint
+    model._maximum = 10.0
+    assert model.cell_background(10.0).name() == HEAT_COLOR.name()
+
+    repainted = []
+    model.dataChanged.connect(lambda first, last, roles: repainted.append(roles))
+    model.set_heat_palette(find_palette("magma"))
+    assert model.heat_palette.key == "magma"
+    assert repainted == [[Qt.ItemDataRole.BackgroundRole]]
+    assert model.cell_background(10.0).name() == find_palette("magma").stops[-1]
+
+    # The same palette again is not a repaint, and ``None`` restores the default.
+    model.set_heat_palette(find_palette("magma"))
+    assert len(repainted) == 1
+    model.set_heat_palette(None)
+    assert model.heat_palette is DEFAULT_PALETTE
+    assert len(repainted) == 2
+    assert model.cell_background(10.0).name() == HEAT_COLOR.name()
+
+
+def test_the_legend_follows_the_palette(qapp):
+    """The bar is the ramp of the palette, not only its length."""
+    scale = HeatScale()
+    scale.set_maximum(50.0)
+    scale.resize(scale.sizeHint())
+
+    def right_end() -> QColor:
+        image = scale.grab().toImage()
+        return image.pixelColor(image.width() - 2, HeatScale.BAR_HEIGHT // 2)
+
+    cold = right_end()
+    assert cold.blue() > cold.red()  # the held blue, painted over the base colour
+
+    scale.set_heat_palette(find_palette("oranges"))
+    assert scale.heat_palette.key == "oranges"
+    warm = right_end()
+    assert warm.red() > warm.blue()
+
+    # Repainting in the same palette changes nothing, and ``None`` goes back home.
+    scale.set_heat_palette(find_palette("oranges"))
+    assert scale.heat_palette.key == "oranges"
+    scale.set_heat_palette(None)
+    assert scale.heat_palette is DEFAULT_PALETTE
+    back = right_end()
+    assert back.blue() > back.red()
+    scale.deleteLater()
+    qapp.processEvents()
+

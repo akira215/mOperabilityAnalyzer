@@ -17,7 +17,7 @@ line per month plus a thicker one for the whole record (see
 open graph follows the tab when the variable or the step changes.
 
 Under the table, *Colour scale* tints every percentage cell by its value
-(:mod:`app.views.heat`) and shows the legend of the ramp - the strongest blue is the
+(:mod:`app.views.heat`) and shows the legend of the ramp - the strongest shade is the
 largest share of the table, so the ranges the record is made of stand out. Clearing
 the box gives the plain table back.
 """
@@ -58,7 +58,7 @@ from .exceedance_table_model import (
     YEAR_COLUMN,
     ExceedanceTableModel,
 )
-from .heat import HeatScale
+from .heat import HeatPalette, HeatScale
 from .range_table import (
     BOUND_PADDING,
     DIVIDER_WIDTH,
@@ -222,7 +222,7 @@ class ExceedanceView(QWidget):
         self.heat_check = QCheckBox("Colour scale")
         self.heat_check.setChecked(True)
         self.heat_check.setToolTip(
-            "Tint every percentage cell by its value: the strongest blue is the "
+            "Tint every percentage cell by its value: the strongest shade is the "
             "largest share of the table, a 0 % cell stays plain. The two bound "
             "columns and a month without samples keep their normal background."
         )
@@ -349,6 +349,21 @@ class ExceedanceView(QWidget):
         """Show or hide the tint (and its legend) on the table on screen."""
         self.table_model.set_heat_enabled(enabled)
         self.heat_scale.setVisible(enabled and self.analysis is not None)
+
+    @property
+    def heatmap_palette(self) -> HeatPalette:
+        """Palette the table and its legend are drawn with."""
+        return self.table_model.heat_palette
+
+    def set_heatmap_palette(self, palette: HeatPalette) -> None:
+        """Recolour the table and its legend - *Settings > Heatmap...* accepted.
+
+        The numbers, the maximum and the scroll position stay as they are: only
+        the hue of every background changes, so a palette can be tried without
+        rebuilding the table.
+        """
+        self.table_model.set_heat_palette(palette)
+        self.heat_scale.set_heat_palette(palette)
 
     def _update_actions(self) -> None:
         """Follow the table: grey the buttons out, refresh an open graph."""

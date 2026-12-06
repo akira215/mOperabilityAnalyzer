@@ -30,12 +30,17 @@ operational limits, work out how often that sequence of operations can actually 
 ## Delivered
 
 Five tabs: metocean import (CSV layout step, per-variable column binding, quality checks, in-memory
-row deletion, gap filling, *Resample to 1 h*, *Save table as...*), an exceedance range table with
+row deletion, gap filling, *Resample to 1 h*; the file verbs - *Import Data*, *Headers & data rows*,
+*Save Metocean data* - sit in the **Metocean data** menu, not on the tab), an exceedance range table with
 its curves, a joint Hs-Tp frequency table, an Activities tab (one `TaskSequence` seen as a painted
-Gantt, a table and a detail panel, each task carrying an Hs-Tp grid) and a **Downtime** tab that
+Gantt, a table and a detail panel, each task carrying an Hs-Tp grid; *Open Sequence* / *Save
+Sequence* sit in the **Activities** menu, and an opened plan brings the tab to the front) and a
+**Downtime** tab that
 runs the linked model of the whole sequence - coupled pairs included, as one joint four-state chain
-- as a **start-date sweep**: *Run* asks for a month (or the whole year), computes every day of it at
-00:00 and prints the downtime table of the selected day with its 95 % DKW band, plus *Export table
+- as a **start-date sweep**: the **Simulation** menu's *Simulation Settings...* holds the simulated
+years, the timestep, the linked mode and how many runs a day (1 - 24), *Run Simulation* sweeps every
+day of the year at those hours, and the tab prints the downtime table of the selected day with its
+95 % DKW band, plus *Export table
 as...* and *Show graph*. `progress.md` has the detail.
 
 ## Not Built Yet

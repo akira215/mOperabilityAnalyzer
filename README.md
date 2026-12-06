@@ -18,8 +18,10 @@ gui/             PySide6 application
                  its monthly frame, the daily percentile curves, range tables,
                  planned schedule
   app/bridge/    ctypes bridge to the C++ core
-  app/views/     Qt views (import + CSV layout, exceedance, Hs-Tp, activities, downtime)
-  app/resources.py  application name, icon and per-platform identity
+  app/views/     Qt views (import + CSV layout, exceedance, Hs-Tp, activities, downtime,
+                 about, licence)
+  app/resources.py  application name, icon, per-platform identity, the Help links and
+                 licence_path()
 res/             master artwork and the generated icon set (res/icons/README.md)
 tools/           build_icons.py - regenerates res/icons from the master PNG;
                  check_case_study_ch7.py - the chapter 7 case study against the app;
@@ -95,7 +97,22 @@ without a screen (a CI container) is it honoured.
 
 Workflow: import a metocean CSV (tab 1), read its monthly range table and exceedance
 graph (tab 2), its joint Hs / Tp table (tab 3), plan the activities (tab 4), then run
-(tab 5).
+**Simulation > Run Simulation** and read the table of tab 5. The run's controls - the
+simulated years, the timestep, the linked mode and the runs a day - are edited in
+**Simulation > Simulation Settings**, beside the *Activities* menu. The colours the two
+analysis tabs tint their cells with are chosen once, in **Settings > Heatmap...**, and
+the menu after it is about the application itself: **Help > About** names the author and
+the version this copy runs, with a short account of what it does, **Help > Licence** shows
+the `LICENSE` file the program ships with, and **Help > GitHub repository** /
+**Help > Check for updates** open the project page and its latest release in the browser.
+
+Every item of that bar carries a small picture and none of the six titles does, so an
+entry can be recognised by shape before its word is read. The sixteen glyphs are painted
+in code (`gui/app/views/icons.py`, on the same 32-unit grid as the Activities toolbar's)
+in the palette's own colours, which is why they follow a dark theme. A greyed-out entry
+is not left to Qt, which fades the normal picture to about 1.8:1 and leaves a smudge: it
+is drawn again at 3:1 contrast against the menu behind it, so a disabled *Run Simulation*
+is still a triangle. No icon set is bundled, credited or downloaded.
 
 ### One project file (`.mopr`)
 
@@ -105,10 +122,11 @@ plan (`TaskSequence.to_dict()`) and the downtime run - its controls and the ECDF
 percentiles of every curve. *File > Open project* puts the three back on screen in the
 order the tabs need them, and nothing is simulated: the table is the one the run that
 wrote the file produced, so it shows even on a machine without the core library, and the
-controls come back so one press of *Run* reproduces the sweep. The monthly diagnostics
+controls come back - in the Simulation settings dialog too - so one press of
+*Run Simulation* reproduces the sweep. The monthly diagnostics
 and the daily graph need the simulated years themselves and are not kept - the tab says
-so until *Run* is pressed. The document is plain JSON, so it can be read, diffed and
-mailed; `PROJECT_VERSION` is refused by name ("written by a newer version") rather than
+so until *Run Simulation* is pressed. The document is plain JSON, so it can be read, diffed
+and mailed; `PROJECT_VERSION` is refused by name ("written by a newer version") rather than
 guessed at. Saving an empty window is allowed: a block the session does not have is
 `null`.
 
@@ -147,10 +165,13 @@ and it has to be told apart from a plain *Finish to Start* before the badge is r
 grid dialog - the column says how large the grid is (`3 Hs x 8 Tp`) and every edit lands in
 one place. The toolbar's **Task edit** frame adds, duplicates (the copy is placed below its
 source and linked to it), removes and moves the selected task up / down - a glyph per
-button, with the sentence it would have said kept in the tooltip - and the row then opens
-or saves the plan as JSON. The time axis is **elapsed planned hours only** - a plan, not a
-weather-dependent duration - and the status line always says what the plan is or why it
-cannot be made.
+button, with the sentence it would have said kept in the tooltip. The plan's own file
+verbs are in the **Activities** menu beside *Metocean data*: *Open Sequence* reads a
+JSON plan into the three views and **brings this tab to the front** once the file is on
+it, and *Save Sequence* writes the one on screen, so it stays greyed out while the tab
+holds no task and wakes up as soon as one is added or loaded.
+The time axis is **elapsed planned hours only** - a plan, not a weather-dependent
+duration - and the status line always says what the plan is or why it cannot be made.
 
 The hour ruler is pinned above the rows and the task names stay in their column: only the
 bars move. The axis zooms from the **whole plan** (the default, every bar in view) down to
@@ -196,17 +217,34 @@ PyInstaller `--icon` / `--add-data`, macOS bundling and the PyObjC note) are in
 ## Metocean CSV format
 
 One row per sample, evenly spaced in time. Hindcast exports generally open with a
-preamble (site and position, then the column names, then a line of units), so opening
-a file first shows its **first 10 lines** and asks two questions: which line holds the
-column names and where the data starts. Both answers are highlighted in the text and
-the number / names of the resulting columns are shown, so the preamble and the units
-line can be skipped without editing the file; everything above the first data row is
-ignored. **No header row** is offered too — the columns are then numbered `Column 1`,
-`Column 2`, ... A trailing comma on every data line (very common in those exports) is
-not turned into an empty extra column. The choice is remembered per file, so
-*Load & validate* does not ask again; **Rows...** re-opens the window to change it.
-Both buttons stay greyed out until a file has been chosen (typed, or picked with
-**Browse...**), so the tab never offers an action that has no file to work on.
+preamble (site and position, then the column names, then a line of units), so
+**Metocean data > Import Data** first shows the file's **first 10 lines** and asks two
+questions: which line holds the column names and where the data starts. Both answers
+are highlighted in the text and the number / names of the resulting columns are shown,
+so the preamble and the units line can be skipped without editing the file; everything
+above the first data row is ignored. **No header row** is offered too — the columns are
+then numbered `Column 1`, `Column 2`, ... A trailing comma on every data line (very
+common in those exports) is not turned into an empty extra column. The choice is
+remembered per file, so a re-bound column does not ask again; **Metocean data >
+Headers & data rows** re-opens the window to change it.
+
+The file's three verbs live in the **Metocean data** menu beside *File* — the tab
+says what was read and edits it, the menu says what is done with the file:
+
+- **Import Data** — pick a CSV, place its header, load and validate it (always
+  available: it is how a record gets on screen).
+- **Headers & data rows** — re-open the first-lines window for the file on screen,
+  then reload it.
+- **Save Metocean data** — write the edited table to a CSV (see below).
+
+All three act on the record tab 1 shows, so once an item has done its work the
+window switches to **tab 1** — a file read or a table written is shown there, not on
+whichever page the menu was used from. A cancelled dialog or a refused file leaves
+the current page alone.
+
+The last two act on a record, so they stay greyed out until one is loaded — a failed
+load leaves them disabled, and *Import Data* is the way back. The **Metocean file** box
+on the tab is read-only: it only ever names the file the record came from.
 
 The import tab then lists the file's columns and pre-selects the ones it recognises
 (case-insensitive, and ignoring spaces / `_` / `-`); every selection can be re-bound
@@ -215,7 +253,7 @@ summary and status line are refreshed without re-reading the file (the parsed CS
 cached). Code can do the same through
 `MetoceanSeries.from_csv(path, column_map={"hs": "Hm0"}, layout=CsvLayout(1, 3))`.
 
-**Save table as...** writes the edited table back to a CSV: the columns are renamed to
+**Save Metocean data** writes the edited table back to a CSV: the columns are renamed to
 `timestamp`, `Hs`, `Tp`, `Windspeed` and `Current` (only the quantities the file
 actually has) and the rows deleted from the preview are left out. The dialog opens
 next to the imported file with `<file>_rd.csv` pre-filled; the imported file itself is
@@ -290,10 +328,10 @@ filler calls — so a curve through the samples comes back intact
 instead of being flattened at the ends.
 The result is flagged rather than silently believed: the validation summary carries
 a warning naming how many of the grid's samples are interpolated, the status line
-says *interpolated to a 1 h grid*, and *Save table as...* proposes `<file>_h.csv`
+says *interpolated to a 1 h grid*, and *Save Metocean data* proposes `<file>_h.csv`
 instead of `<file>_rd.csv`. The imported file is never touched, and **Use original
-record** switches back. Because the record really is hourly, the Downtime tab then
-starts at a **Step** of 60 min, so a 4 h operation counts as four steps instead of
+record** switches back. Because the record really is hourly, the Simulation settings then
+start at a **Step** of 60 min, so a 4 h operation counts as four steps instead of
 one. The button is enabled only when it has something to do: a record already hourly
 or finer is left alone (decimation is a different decision), as is a record with
 validation errors — a gap has to be decided about before anything is interpolated —
@@ -359,13 +397,14 @@ model, so even a file whose current column carries a 10 000 m/s "missing" sentin
 stays responsive.
 
 Under the table, **Colour scale** turns on a **heat map** of the numbers it prints:
-every percentage cell is tinted with the blue of the January curve, the deeper the
-larger its share. The tint is scaled to the **largest share of the table** - the
-strongest cell always reaches the full blue - and it follows the **square root** of
-a percentage, so a cell holding 1 % of the samples in a table peaking at 50 % still
-takes a fifth of the strongest shade instead of disappearing; a cell at **0 %**, a
-month without samples (the `-` one) and a table in which nothing was recorded stay
-**plain**, so "no data" never looks like a colour. Only the percentage cells are
+every percentage cell is tinted with the palette chosen in **Settings > Heatmap...**
+(by default the blue of the January curve), the deeper the larger its share. The tint
+is scaled to the **largest share of the table** - the strongest cell always reaches
+the full colour - and it follows the **square root** of a percentage, so a cell
+holding 1 % of the samples in a table peaking at 50 % still takes a fifth of the
+strongest shade instead of disappearing; a cell at **0 %**, a month without samples
+(the `-` one) and a table in which nothing was recorded stay **plain**, so "no data"
+never looks like a colour. Only the percentage cells are
 tinted: the two bound columns keep their normal background, because a bound is a
 value and not a share. The legend under the check box draws the ramp itself - the
 left end is the background of an empty cell and the right end the largest share on
@@ -425,25 +464,43 @@ has a single header row - and the Total column. The tab follows the preview too,
 deleted row or a re-bound column updates it, and the two typed steps are kept.
 
 The same **Colour scale** sits under this table and tints its grid: each cell takes
-the blue of the deepest share of the **grid** (the row totals are left out of the
-scale - a total is always larger than the cells of its row and would flatten them),
-the two bound columns and the bold **Total** column stay plain, and a combination the
-record never met stays plain too. Clearing the box, or a file without both quantities,
-leaves the plain table and no legend.
+the palette's colour at the depth of its share of the **grid** (the row totals are
+left out of the scale - a total is always larger than the cells of its row and would
+flatten them), the two bound columns and the bold **Total** column stay plain, and a
+combination the record never met stays plain too. Clearing the box, or a file without
+both quantities, leaves the plain table and no legend.
+
+**Settings > Heatmap...** chooses the ramp both tables and both legends are drawn
+with, and only that: the numbers, the peaks and the exports never change. The dialog
+offers two **types** of scale - a **Sequential** one whose strength grows along one
+hue family (seven palettes, Ocean being the original blue) and a **Diverging** one
+that runs from one contrast colour through a neutral middle to another (six
+palettes) - and lists each palette as the gradient it draws, painted on the table's
+own background with the same square-root ramp, so the list shows what the tables will
+look like. The choice is applied on **OK** and reaches every heat map of the
+application at once; **Cancel** leaves the tables exactly as they were. It is a
+session setting: it colours the window, and a `.mopr` project file does not carry it.
 
 
 **Downtime (tab 5)** runs the **linked model** of the thesis (section 6.3) over the whole
-**sequence** instead of one task at a time. **Run** asks how many **runs a day** to compute
-(1 - 24, so twice a day means 00:00 and 12:00, three times 00:00, 08:00 and 16:00) and then
-sweeps **the whole year** at those hours, from 00:00 to the end of 31 December - one run per
+**sequence** instead of one task at a time. Its verbs are in the **Simulation** menu beside
+*Activities*: **Simulation Settings...** holds the four controls of a run - the simulated
+**years**, the **step**, **Linked** and how many **runs a day** to compute (1 - 24, so twice
+a day means 00:00 and 12:00, three times 00:00, 08:00 and 16:00) - and **Run Simulation**
+sweeps **the whole year** at those hours, from 00:00 to the end of 31 December: one run per
 day and hour (a non-leap year, so every date maps to exactly one timestep; 365 runs for one a
-day, 8760 for one an hour). The runs are kept, so the **start date** calendar beside *Run*
+day, 8760 for one an hour). Both bring this tab to the front, because it is where the settings
+and the run belong, and *Run Simulation* stays greyed out until there is both a record and a
+plan to run. The runs are kept, so the **start date** calendar
 offers exactly the year that was computed and the **hour** picker beside it exactly the hours
 of the sweep: choosing another day or hour only re-reads that run - no second simulation.
 **Years** is the number of simulated years, which is also the number of samples; **Step** is
 the length of one timestep in minutes and starts at the interval of the imported file,
 because a 3-hourly hindcast is naturally a 3-hour model — unless the import tab has put the
-record on a 1 h grid, when it starts at 60. **Curve** chooses what the table describes: the
+record on a 1 h grid, when it starts at 60. A dialog entry carries its help on hover, on the
+field and on its label, and the line under the four says what the choice costs
+(`730 run(s): every day of the year at 00:00 and 12:00, 1000 simulated year(s) each.`).
+**Curve** chooses what the table describes: the
 total downtime of the sequence (the default), the project duration, or the downtime of a
 single task. The table lists the downtime against
 its **cumulative probability**, with the **95 % Dvoretzky-Kiefer-Wolfowitz band** of
@@ -453,6 +510,16 @@ and the lines under the table state them with the ends of their band. Below it, 
 time (with its standard deviation) per calendar month, and the log states the model all
 of it came from: every operation with its duration, its predecessor and the influence
 periods of that pair.
+
+The table is **not thrown away when an input moves**: it belongs to the settings, the record
+and the plan it was computed with, so editing a task, importing another file or changing a
+setting leaves it - and its graph - on screen, and an **amber strip** above it names what
+moved (`simulated years 1000 -> 500`, `task "Install turbine": maximum wind 20 -> 25 m/s`,
+`the metocean record is another one: ...`). The strip carries its own **Run Simulation**
+button, which replaces the table and the strip together; re-ordering the tasks is
+deliberately not a change (the same graph is the same downtime), and neither is a record
+rebuilt from the same numbers, while a filled gap or a resampled grid is one.
+
 
 **Linked** (on by default) is section 6.3: a finished operation forces the operations
 that follow it to be workable for the influence period drawn from the record's own
@@ -614,6 +681,22 @@ record, the same plan (task for task, `to_dict()` against `to_dict()`) and the s
 an empty window writes `null` blocks, and a file with another version, a wrong block type, a
 missing frame or a malformed curve is refused by name instead of half-loaded (the curve case
 leaves the project open with an empty table).
+`tests/test_gui_smoke.py` pins the menus as well: the **Simulation** menu sits after
+*Activities*, *Run Simulation* wakes up only when there is both a record and a plan, the
+settings dialog holds the four controls with help on every field and its label, the
+**Settings** menu precedes the **Help** menu that closes the bar, *Heatmap...* recolours
+both tables (and only when accepted), the Downtime tab no longer carries a years / step /
+linked / *Run* control of its own, and **Help** is always live: *About* names the author and the
+version with a summary of at most 150 lines, *Licence* shows the `LICENSE` file character for
+character without naming the folder it came from (and says where it looked when the file is
+missing), and the two links open the addresses they name - or report where to go when no browser
+takes them. Every item of the bar carries its own glyph and no title carries one, the four
+items that start greyed out keep a disabled drawing of their own, and a palette change
+repaints all sixteen.
+`tests/test_icons.py` pins the drawings: sixteen of them, none blank, no two alike at
+16 px, each with a disabled pixmap of its own, nothing clipped at any size a menu or a 4K
+screen may ask for, and a disabled colour that keeps 3:1 contrast on a light menu and on a
+dark one.
 
 ## Notes / limitations
 

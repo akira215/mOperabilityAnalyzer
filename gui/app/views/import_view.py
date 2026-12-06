@@ -64,6 +64,14 @@ _STATUS_ERROR = "#b00020"
 class ImportView(QWidget):
     seriesLoaded = Signal(object)  # emits a MetoceanSeries, or None on failure
 
+    #: Emitted by the three menu wrappers only - once *Import Data* or *Headers &
+    #: data rows* has a record on the tab, and once *Save Metocean data* wrote the
+    #: table - so the window can bring tab 1 forward, since that is the only place
+    #: the record is shown. A cancelled dialog, a refused file, a re-bound column, a
+    #: filled gap, a resample or a restored project never announces it: none of
+    #: those is the user asking the menu for a file.
+    recordShown = Signal()
+
     #: Label of the "this variable is not in the file" combo entry.
     NOT_AVAILABLE_LABEL = "Not available"
     #: Narrowest a preview column may become, whatever the pane width.
@@ -145,41 +153,19 @@ class ImportView(QWidget):
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Metocean file:"))
+        # Read-only: the file is chosen from the *Metocean data* menu, so the box
+        # only ever names the record on screen - a typed path would look loaded
+        # without being read.
         self.path_edit = QLineEdit()
+        self.path_edit.setReadOnly(True)
         self.path_edit.setPlaceholderText(
-            "Select a CSV file, then bind its columns to Hs, Tp, wind and current"
+            "No file imported yet - use Metocean data > Import Data"
         )
-        # Typing or clearing a path enables / greys the two file buttons below.
-        self.path_edit.textChanged.connect(self._update_file_actions)
+        self.path_edit.setToolTip(
+            "The metocean file the record on screen was read from. Use "
+            "*Metocean data > Import Data* to choose another one."
+        )
         row.addWidget(self.path_edit, 1)
-        browse = QPushButton("Browse...")
-        browse.clicked.connect(self._browse)
-        row.addWidget(browse)
-        # Both buttons act on the chosen file, so they are greyed out until one is
-        # there (see _update_file_actions).
-        self.rows_button = QPushButton("Rows...")
-        self.rows_button.setToolTip(
-            "Show the first lines of the file and choose which one holds the column "
-            "names and where the data starts (files that begin with a preamble)."
-        )
-        self.rows_button.clicked.connect(self._on_choose_layout)
-        row.addWidget(self.rows_button)
-        self.load_button = QPushButton("Load && validate")
-        self.load_button.setToolTip(
-            "Read the chosen file with the column mapping below, then show the "
-            "preview and the validation summary."
-        )
-        self.load_button.clicked.connect(self._load)
-        row.addWidget(self.load_button)
-        self.save_button = QPushButton("Save table as...")
-        self.save_button.setToolTip(
-            "Write the table to a new CSV file: the columns are renamed to "
-            "timestamp, Hs, Tp, Windspeed and Current (whichever are available) and "
-            "the rows deleted from the preview are left out."
-        )
-        self.save_button.setEnabled(False)  # nothing to save before a load
-        self.save_button.clicked.connect(self._save_table)
-        row.addWidget(self.save_button)
         layout.addLayout(row)
 
         # Everything that edits the record itself sits in one titled frame beside the
@@ -327,51 +313,79 @@ class ImportView(QWidget):
         self.status_label = QLabel("No data loaded.")
         self.status_label.setStyleSheet(f"color: {_STATUS_IDLE};")
         layout.addWidget(self.status_label)
-        self._update_file_actions()
 
-    def _update_file_actions(self, *_args) -> None:
-        """Grey out *Rows...* and *Load & validate* while no file is chosen.
+    # -- what the Metocean data menu does -----------------------------------
+    def import_data(self) -> None:
+        """*Import Data*: ask for a CSV, place its header, then load it.
 
-        Both act on the metocean file, so with an empty path box they have nothing
-        to work on; Qt then paints them disabled (the greyed ``ButtonText`` of the
-        palette), and clicking them does not open the "choose a file first" warning.
-        They stay enabled as soon as a path is present - including after a failed
-        load, so a wrong column binding can be corrected and loaded again.
+        The tab carries no *Browse...* button any more: the file dialog and the
+        layout question are the same ones, reached from the menu bar (roadmap §5
+        keeps the tab for what was read, the menu for what is done with the file).
+        A record that came out of it is announced on ``recordShown``, because tab 1
+        is the only place it is shown; a cancelled dialog loads nothing and says
+        nothing, so the page the user was on stays put.
         """
-        has_file = bool(self.path_edit.text().strip())
-        self.rows_button.setEnabled(has_file)
-        self.load_button.setEnabled(has_file)
+        if self._browse():
+            self.recordShown.emit()
 
-    def _browse(self) -> None:
+    def choose_layout(self) -> None:
+        """*Headers & data rows*: re-place the header of the chosen file, reload it.
+
+        A layout that reloads the record is announced like an import
+        (``recordShown``); a cancelled head window leaves the tab and its page alone.
+        """
+        if self._on_choose_layout():
+            self.recordShown.emit()
+
+    def save_table(self) -> Path | None:
+        """*Save Metocean data*: write the edited table to a chosen CSV.
+
+        What was written is the table on tab 1, so a file that reached the disk is
+        announced like a record that was read (``recordShown``). Returns the file
+        written, or ``None`` when the user cancelled or nothing is loaded.
+        """
+        written = self._save_table()
+        if written is not None:
+            self.recordShown.emit()
+        return written
+
+    def _browse(self) -> bool:
+        """Ask for a CSV and load it; ``True`` when a record reached the tab."""
         path, _ = QFileDialog.getOpenFileName(
             self, "Open metocean data", "", "CSV files (*.csv);;All files (*)"
         )
         if not path:
-            return
+            return False
         self.path_edit.setText(path)
         self._prepared_path = None
         self._forget_resampling()  # a file opened afresh starts as measured
         # Opening a file always shows its first lines: hindcast exports start with a
         # preamble, so the header and the first data row have to be placed by hand.
         if not self._choose_layout():
-            return
-        if self._prepare_mapping():
-            self._load()
+            return False
+        if not self._prepare_mapping():
+            return False
+        return self._load()
 
-    def _on_choose_layout(self) -> None:
-        """*Rows...* button: re-choose the layout of the file, then reload it."""
+    def _on_choose_layout(self) -> bool:
+        """*Headers & data rows*: re-choose the layout of the file, reload it.
+
+        Returns ``True`` when a record was loaded, so the menu wrapper can announce
+        it: a cancelled head window reloads nothing and keeps the record on screen.
+        """
         if not self.path_edit.text().strip():
             QMessageBox.warning(self, "No file", "Choose a metocean CSV file first.")
-            return
-        if self._choose_layout():
-            self._load()
+            return False
+        if not self._choose_layout():
+            return False
+        return self._load()
 
     def _choose_layout(self) -> bool:
         """Show the first lines of the selected file and remember its layout.
 
         Returns ``False`` when the file cannot be read or the user cancels; nothing
-        is loaded then. The choice is kept for that path, so re-binding a column or
-        pressing *Load & validate* does not ask again.
+        is loaded then. The choice is kept for that path, so re-binding a column
+        does not ask again; *Headers & data rows* is the way to change it.
         """
         text = self.path_edit.text().strip()
         if not text:
@@ -485,7 +499,7 @@ class ImportView(QWidget):
         so the summary reads as it did.
 
         Nothing is read from disk: the path box only names where the record came
-        from, and *Load & validate* is what goes back to that file.
+        from, and *Metocean data > Import Data* is what goes back to a file.
         """
         self._forget_resampling()  # the frame already is the record on screen
         self._frame = None
@@ -501,14 +515,12 @@ class ImportView(QWidget):
         if series is None:
             self.preview_model.set_series(None)
             self.summary.clear()
-            self.save_button.setEnabled(False)
             self._update_series_actions()
             self._show_status(
                 "Project loaded: it holds no metocean record.", _STATUS_IDLE
             )
             self.seriesLoaded.emit(None)
             return
-        self.save_button.setEnabled(True)
         self._populate_preview(series)
         self.summary.setPlainText(series.summary())
         self._update_series_actions()
@@ -520,20 +532,26 @@ class ImportView(QWidget):
         )
         self.seriesLoaded.emit(series)
 
-    def _load(self) -> None:
-        """Load the selected file with the chosen mapping and refresh the view."""
+    def _load(self) -> bool:
+        """Load the selected file with the chosen mapping and refresh the view.
+
+        Returns ``True`` when a record was built - the menu wrappers announce it to
+        the window only then (see ``recordShown``) - and ``False`` when there was no
+        file to read or the chosen mapping could not build a series.
+        """
         text = self.path_edit.text().strip()
         if not text:
             QMessageBox.warning(self, "No file", "Choose a metocean CSV file first.")
-            return
+            return False
         if text != self._prepared_path and not self._prepare_mapping():
-            return
+            return False
         self._apply_mapping(show_dialog=True)
+        return self.series is not None
 
     def _on_mapping_changed(self, *_args) -> None:
         """Re-apply the mapping as soon as a combo is changed after a load."""
         if self._frame is None:
-            return  # nothing loaded yet; wait for "Load & validate"
+            return  # nothing loaded yet; wait for an import
         if self.path_edit.text().strip() != self._frame_path:
             return  # a different file was typed but not loaded yet
         self._apply_mapping()
@@ -566,7 +584,6 @@ class ImportView(QWidget):
             self.series = None
             self.preview_model.set_series(None)
             self.summary.clear()
-            self.save_button.setEnabled(False)
             self._forget_resampling()
             self._update_series_actions()
             self._show_status(f"Cannot load the data: {exc}", _STATUS_ERROR)
@@ -578,7 +595,6 @@ class ImportView(QWidget):
         series, gap_report = self._with_gap_fill(series)
         series, resample_error = self._with_resample(series)
         self.series = series
-        self.save_button.setEnabled(True)
         self._populate_preview(series)
         self.summary.setPlainText(series.summary())
         self._update_series_actions(propose=show_dialog)

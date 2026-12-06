@@ -88,6 +88,11 @@
 
 ## Working Habits (learned the hard way)
 
+- **Never name a widget method after a Qt virtual**: Qt calls the base virtual itself, so a Python
+  override with another signature raises *"Error calling Python override of QDialog::metric()"* the
+  first time the window is painted. `DailyChartDialog.metric_name()` (the *Metric* combo reader) is
+  `metric_name` for that reason - `metric(QPaintDevice.PaintDeviceMetric)` belongs to `QPaintDevice`.
+  Watch the same trap for `size`, `text`, `height`, `width`, `font`, `layout`.
 - Capture command output with `[System.IO.File]::WriteAllText(..., UTF8Encoding($false))`: in
   PowerShell 5.1 `>` writes UTF-16 and `Set-Content` / `Out-File` may add a BOM.
 - Never rewrite a source file through a shell pipe (`(Get-Content x) -replace ... | Set-Content x`
@@ -95,4 +100,6 @@
 - An empty tool result is a failure, not a fact - retry through another mechanism before
   concluding anything about the files.
 - Headless Qt: `close()` + `deleteLater()` + `processEvents()` on every widget a test builds, or
-  interpreter exit may abort (`0xC0000409`).
+  interpreter exit may abort (`0xC0000409`). The abort is **intermittent on Windows** (also
+  `0xC0000005`) and happens *after* pytest prints `N passed` - a green run can still exit
+  non-zero, so read the summary line, not the exit code.

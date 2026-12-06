@@ -18,13 +18,17 @@ from app.resources import (  # noqa: E402
     APP_ID,
     APP_NAME,
     ICON_SIZES,
+    LATEST_RELEASE_URL,
+    LICENCE_FILE,
     LINUX_DESKTOP_ENTRY,
     MACOS_ICON,
     MASTER_ARTWORK,
+    REPOSITORY_URL,
     WINDOWS_ICON,
     app_icon,
     icon_sizes,
     install_app_icon,
+    licence_path,
     resource_dir,
     resource_path,
 )
@@ -168,6 +172,38 @@ def test_app_icon_falls_back_to_the_master_artwork(monkeypatch, tmp_path, qapp):
     icon = app_icon()
     assert not icon.isNull(), "the master artwork must still be used"
     assert {size.width() for size in icon.availableSizes()} == {512}
+
+
+# -- the licence and the two links ------------------------------------------
+def test_licence_path_finds_the_checkout_licence():
+    path = licence_path()
+    assert path is not None and path.is_file()
+    assert path.name == LICENCE_FILE
+    # The root of the repository, not res/: the licence belongs to the code.
+    assert path == resource_dir().parent / LICENCE_FILE
+    text = path.read_text(encoding="utf-8")
+    assert text.strip().startswith("GNU GENERAL PUBLIC LICENSE")
+    assert "Version 3" in text
+
+
+def test_the_licence_override_names_the_file_outright(monkeypatch, tmp_path):
+    chosen = tmp_path / "COPYING"
+    chosen.write_text("GNU GENERAL PUBLIC LICENSE\nVersion 3\n", encoding="utf-8")
+    monkeypatch.setenv("MARINE_LICENSE_FILE", str(chosen))
+    assert licence_path() == chosen.resolve()
+
+
+def test_a_missing_licence_is_reported_as_none(monkeypatch, tmp_path):
+    # The dialog shows a message rather than an empty box when nothing is found.
+    monkeypatch.setattr(
+        "app.resources._licence_candidates", lambda: [tmp_path / LICENCE_FILE]
+    )
+    assert licence_path() is None
+
+
+def test_the_two_help_links_point_at_the_project_and_its_releases():
+    assert REPOSITORY_URL.startswith("https://github.com/")
+    assert LATEST_RELEASE_URL == f"{REPOSITORY_URL}/releases/latest"
 
 
 # -- the packaging files ----------------------------------------------------

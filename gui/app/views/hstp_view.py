@@ -15,7 +15,7 @@ column is the *Total* of the row - the share of the whole Hs band, whatever the
 period - in bold and set apart by a strong rule, as in the exceedance tab.
 
 Under the table, *Colour scale* tints every cell of the grid by its value
-(:mod:`app.views.heat`) and shows the legend of the ramp - the strongest blue is the
+(:mod:`app.views.heat`) and shows the legend of the ramp - the strongest shade is the
 largest cell of the table, so the sea states the record is made of stand out.
 Clearing the box gives the plain table back.
 """
@@ -56,7 +56,7 @@ from ..analysis.hstp import (
 )
 from ..models.metocean import MetoceanFormatError, write_csv_frame
 from .exceedance_table_model import RANGE_HEADER_ROLE
-from .heat import HeatScale
+from .heat import HeatPalette, HeatScale
 from .hstp_table_model import (
     FIRST_TP_COLUMN,
     LOWER_COLUMN,
@@ -307,7 +307,7 @@ class HsTpView(QWidget):
         self.heat_check = QCheckBox("Colour scale")
         self.heat_check.setChecked(True)
         self.heat_check.setToolTip(
-            "Tint every cell of the grid by its value: the strongest blue is the "
+            "Tint every cell of the grid by its value: the strongest shade is the "
             "largest share of the table, a 0 % cell stays plain. The two bound "
             "columns and the Total column keep their normal background."
         )
@@ -422,6 +422,21 @@ class HsTpView(QWidget):
         """Show or hide the tint (and its legend) on the table on screen."""
         self.table_model.set_heat_enabled(enabled)
         self.heat_scale.setVisible(enabled and self.analysis is not None)
+
+    @property
+    def heatmap_palette(self) -> HeatPalette:
+        """Palette the grid and its legend are drawn with."""
+        return self.table_model.heat_palette
+
+    def set_heatmap_palette(self, palette: HeatPalette) -> None:
+        """Recolour the grid and its legend - *Settings > Heatmap...* accepted.
+
+        The numbers, the maximum and the scroll position stay as they are: only
+        the hue of every background changes, so a palette can be tried without
+        rebuilding the table.
+        """
+        self.table_model.set_heat_palette(palette)
+        self.heat_scale.set_heat_palette(palette)
 
     def _update_actions(self) -> None:
         """Follow the table: the export button and the ramp need one."""

@@ -12,11 +12,12 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCharts import QValueAxis
-from PySide6.QtCore import QDate, QItemSelectionModel, QPoint, Qt
-from PySide6.QtGui import QContextMenuEvent, QFontMetrics, QPalette
+from PySide6.QtCore import QDate, QEvent, QItemSelectionModel, QPoint, QSize, Qt
+from PySide6.QtGui import QColor, QContextMenuEvent, QFontMetrics, QIcon, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QGroupBox,
     QHeaderView,
@@ -24,9 +25,10 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
+from app import __version__
 from app.analysis import daily
 from app.analysis.exceedance import monthly_exceedance
-from app.analysis.linked import year_days
+from app.analysis.linked import SimulationSettings, year_days
 from app.bridge.markov_core import MarkovCoreError, locate_library
 from app.models.activity import Activity, HsTpTable, Link, LinkKind
 from app.models.sequence import TaskSequence
@@ -37,7 +39,19 @@ from app.models.metocean import (
     find_gaps,
     read_head_lines,
 )
+from app.resources import (
+    APP_NAME,
+    LATEST_RELEASE_URL,
+    REPOSITORY_URL,
+    licence_path,
+)
 from app.views import daily_chart, downtime_chart
+from app.views.about_dialog import (
+    AUTHOR,
+    PURPOSE_PARAGRAPHS,
+    AboutDialog,
+    purpose_summary,
+)
 from app.views.activity_dialog import ActivityDialog
 from app.views.csv_layout_dialog import CsvLayoutDialog
 from app.views.exceedance_chart import (
@@ -63,7 +77,20 @@ from app.views.exceedance_table_model import (
     ExceedanceTableModel,
 )
 from app.views.exceedance_view import BoundHeader, YearDividerDelegate
-from app.views.heat import HEAT_COLOR, HEAT_MAXIMUM_ALPHA
+from app.views.heat import (
+    DEFAULT_PALETTE,
+    DIVERGING,
+    HEAT_COLOR,
+    HEAT_MAXIMUM_ALPHA,
+    SEQUENTIAL,
+    find_palette,
+    palette_colour,
+)
+from app.views.heatmap_colors_dialog import (
+    SWATCH_HEIGHT,
+    SWATCH_WIDTH,
+    HeatmapColorsDialog,
+)
 from app.views.hstp_grid import HsTpGrid
 from app.views.hstp_table_model import (
     FIRST_TP_COLUMN,
@@ -71,6 +98,7 @@ from app.views.hstp_table_model import (
     TP_CAPTION_ROLE,
 )
 from app.views.hstp_view import HsTpHeader, TotalRuleDelegate
+from app.views.licence_dialog import LicenceDialog
 from app.views.main_window import MainWindow
 from app.views.sequence_model import GRID_COLUMN
 from app.views.task_detail import HsTpDialog
@@ -99,8 +127,8 @@ def test_main_window_builds(qapp):
     window.close()
 
 
-def test_import_file_buttons_need_a_file(qapp, tmp_path):
-    """*Rows...* and *Load & validate* stay disabled (grey) until a file is chosen."""
+def test_metocean_menu_mirrors_the_file_actions(qapp, tmp_path):
+    """The file's verbs are in the menu bar, and they follow the loaded record."""
     csv = tmp_path / "chosen.csv"
     pd.DataFrame(
         {
@@ -111,29 +139,180 @@ def test_import_file_buttons_need_a_file(qapp, tmp_path):
 
     window = MainWindow()
     view = window.import_view
-    # Nothing to act on yet: disabled, and Qt greys the label out (disabled group
-    # of the palette differs from the active one, on every style).
-    for button in (view.rows_button, view.load_button):
-        assert button.isEnabled() is False
-        palette = button.palette()
-        assert palette.color(
-            QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText
-        ) != palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.ButtonText)
+    # The new menu sits right after File, with its three items in that order, and
+    # the Help menu closes the bar.
+    assert [action.text() for action in window.menuBar().actions()] == [
+        "&File",
+        "&Metocean data",
+        "&Activities",
+        "&Simulation",
+        "&Settings",
+        "&Help",
+    ]
+    metocean_menu = window.menuBar().actions()[1].menu()
+    assert [action.text() for action in metocean_menu.actions()] == [
+        "&Import Data",
+        "Headers && data rows",
+        "Save Metocean data",
+    ]
+    # The tab no longer carries any of the four buttons, and the file box only
+    # names the record on screen.
+    labels = [button.text() for button in view.findChildren(QPushButton)]
+    for label in ("Browse...", "Rows...", "Load && validate", "Save table as..."):
+        assert label not in labels
+    assert view.path_edit.isReadOnly() is True
+
+    # Importing is always offered; the other two need a record to act on.
+    assert window.import_action.isEnabled() is True
+    assert window.headers_action.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
 
     view.path_edit.setText(str(csv))
-    assert view.rows_button.isEnabled() is True
-    assert view.load_button.isEnabled() is True
+    view._load()
+    assert window.headers_action.isEnabled() is True
+    assert window.save_data_action.isEnabled() is True
 
-    # A chosen file that cannot be loaded keeps the buttons usable, so the mapping
-    # can be corrected and the load retried.
-    bad = tmp_path / "bad.csv"
-    bad.write_text("not,a,metocean,file\n1,2,3,4\n", encoding="utf-8")
-    view.path_edit.setText(str(bad))
-    assert view.load_button.isEnabled() is True
+    # Emptying the window greys them again, so the menu never claims data that
+    # is not there.
+    view.set_series(None)
+    assert window.headers_action.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
+    window.close()
 
-    view.path_edit.clear()
-    assert view.rows_button.isEnabled() is False
-    assert view.load_button.isEnabled() is False
+
+def test_a_metocean_menu_item_brings_the_import_tab_forward(
+    qapp, tmp_path, monkeypatch
+):
+    """A metocean file read or written from the menu is shown on tab 1.
+
+    *Import Data*, *Headers & data rows* and *Save Metocean data* all act on the
+    record tab 1 shows, so the page comes forward once the item has done its work -
+    and a cancelled dialog, which does nothing, leaves the page where it was.
+    """
+    path = _write_preamble_export(tmp_path)
+    window = MainWindow()
+    view = window.import_view
+
+    # A cancelled layout window loads nothing, so the page the user was on stays.
+    window.tabs.setCurrentWidget(window.hstp_view)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(path), ""))
+    )
+    monkeypatch.setattr(
+        CsvLayoutDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected
+    )
+    window.import_action.trigger()  # *Metocean data > Import Data*
+    assert view.series is None
+    assert window.tabs.currentWidget() is window.hstp_view
+
+    # A layout that is chosen loads the record and brings tab 1 to the front.
+    monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
+    window.import_action.trigger()
+    assert len(view.series) == 3
+    assert window.tabs.currentWidget() is view
+    assert window.tabs.currentIndex() == 0
+
+    # A cancelled file dialog loads nothing - even with a record already on the
+    # tab - so it leaves the page alone as well.
+    window.tabs.setCurrentWidget(window.downtime_view)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: ("", ""))
+    )
+    window.import_action.trigger()
+    assert window.tabs.currentWidget() is window.downtime_view
+
+    # *Headers & data rows* follows the same rule: cancelling keeps the page,
+    # re-placing the header reloads the record and shows it on tab 1.
+    monkeypatch.setattr(
+        CsvLayoutDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected
+    )
+    window.headers_action.trigger()
+    assert window.tabs.currentWidget() is window.downtime_view
+    monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
+    window.headers_action.trigger()
+    assert len(view.series) == 3
+    assert window.tabs.currentWidget() is view
+
+    # ... and so does *Save Metocean data*: what it writes is the table of tab 1.
+    window.tabs.setCurrentWidget(window.activity_view)
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *args: ("", ""))
+    )
+    window.save_data_action.trigger()
+    assert window.tabs.currentWidget() is window.activity_view
+    written = tmp_path / "saved.csv"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *args: (str(written), ""))
+    )
+    window.save_data_action.trigger()
+    assert written.is_file()
+    assert window.tabs.currentWidget() is view
+    window.close()
+
+
+
+def test_activities_menu_opens_and_saves_the_sequence(qapp, tmp_path, monkeypatch):
+    """The plan's verbs are in the menu bar, and *Save Sequence* follows the tasks."""
+    window = MainWindow()
+    view = window.activity_view
+    # The third menu sits beside the two file menus, with the plan's two verbs.
+    activities_menu = window.menuBar().actions()[2].menu()
+    assert [action.text() for action in activities_menu.actions()] == [
+        "&Open Sequence",
+        "Save Sequence",
+    ]
+    # The tab no longer carries either of them.
+    labels = [button.text() for button in view.findChildren(QPushButton)]
+    assert "Open plan..." not in labels
+    assert "Save plan..." not in labels
+
+    # An empty tab has nothing to write; opening a plan is always offered.
+    assert window.open_sequence_action.isEnabled() is True
+    assert window.save_sequence_action.isEnabled() is False
+
+    # A task the user creates wakes *Save Sequence* up ...
+    def fake_exec(dialog):
+        dialog.name_edit.setText("Survey")
+        dialog.activity = dialog.result_activity()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ActivityDialog, "exec", fake_exec)
+    view.add_button.click()
+    assert [task.name for task in view.sequence] == ["Survey"]
+    assert window.save_sequence_action.isEnabled() is True
+
+    # ... and writing it through the menu writes the plan the tab holds.
+    plan = tmp_path / "plan.json"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *args: (str(plan), ""))
+    )
+    window.save_sequence_action.trigger()
+    assert plan.is_file()
+    assert "Saved 1 task(s) to plan.json." in view.state.text()
+
+    # Emptying the tab greys it again, and the menu is the way back in: the
+    # action loads the file with the very handler the tab's button used.
+    view.set_sequence(None)
+    assert window.save_sequence_action.isEnabled() is False
+    # A cancelled dialog reads nothing, so it also leaves the page on screen alone.
+    window.tabs.setCurrentWidget(window.hstp_view)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: ("", ""))
+    )
+    window.open_sequence_action.trigger()
+    assert window.tabs.currentWidget() is window.hstp_view
+    # Opening a plan from the menu brings the Activities tab forward, as soon as the
+    # file is on it - the plan is shown there, not on the page the user was on.
+    assert len(view.sequence) == 0
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(plan), ""))
+    )
+    window.open_sequence_action.trigger()
+    assert [task.name for task in view.sequence] == ["Survey"]
+    assert "Opened plan.json." in view.state.text()
+    assert window.save_sequence_action.isEnabled() is True
+    assert window.tabs.currentWidget() is view
+    assert window.tabs.currentIndex() == 3
     window.close()
 
 
@@ -539,19 +718,19 @@ def test_import_save_edited_table(qapp, tmp_path, monkeypatch):
 
     window = MainWindow()
     view = window.import_view
-    assert view.save_button.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
     assert view._save_table() is None  # nothing loaded: nothing is written
     assert "Load a metocean file" in view.status_label.text()
 
     view.path_edit.setText(str(csv))
     view._load()
-    assert view.save_button.isEnabled() is True
+    assert window.save_data_action.isEnabled() is True
 
     # The dialog opens beside the imported file, under "<file>_rd.csv".
     suggested = view._default_save_path()
     assert suggested == tmp_path / "native_rd.csv"
 
-    # Delete a sample, then save to the proposed place.
+    # Delete a sample, then save to the proposed place with the menu item.
     view.preview.selectRow(1)
     view._delete_selected_rows()
     assert view.preview_model.rowCount() == 3
@@ -563,14 +742,14 @@ def test_import_save_edited_table(qapp, tmp_path, monkeypatch):
         return str(suggested), "CSV files (*.csv)"
 
     monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(fake_save_dialog))
-    saved = view._save_table()
+    window.save_data_action.trigger()  # *Metocean data > Save Metocean data*
 
-    assert saved == suggested
+    assert suggested.is_file()
     assert asked["suggested"] == str(suggested)
     assert "*.csv" in asked["filters"]
     assert "Saved 3 row(s) to native_rd.csv" in view.status_label.text()
 
-    written = pd.read_csv(saved)
+    written = pd.read_csv(suggested)
     assert list(written.columns) == [
         "timestamp",
         "Hs",
@@ -587,7 +766,7 @@ def test_import_save_edited_table(qapp, tmp_path, monkeypatch):
     # sample really is gone, so the reloaded file reports the resulting time gap
     # instead of silently shifting the remaining timestamps.
     assert len(pd.read_csv(csv)) == 4
-    view.path_edit.setText(str(saved))
+    view.path_edit.setText(str(suggested))
     view._load()
     assert view.preview_model.rowCount() == 3
     assert view.column_combos["hs"].currentText() == "Hs"
@@ -1775,8 +1954,8 @@ def test_layout_dialog_restores_a_previous_choice(qapp, tmp_path):
     qapp.processEvents()
 
 
-def test_import_browse_asks_for_the_layout(qapp, tmp_path, monkeypatch):
-    """Opening a file shows its first lines and loads it with the chosen layout."""
+def test_import_menu_asks_for_the_layout(qapp, tmp_path, monkeypatch):
+    """*Import Data* shows the first lines of the file and loads the chosen layout."""
     path = _write_preamble_export(tmp_path)
     monkeypatch.setattr(
         QFileDialog, "getOpenFileName", staticmethod(lambda *args: (str(path), ""))
@@ -1785,7 +1964,7 @@ def test_import_browse_asks_for_the_layout(qapp, tmp_path, monkeypatch):
 
     window = MainWindow()
     view = window.import_view
-    view._browse()
+    window.import_action.trigger()  # *Metocean data > Import Data*
 
     assert view._layout == CsvLayout(header_row=1, first_data_row=3)
     assert view.column_combos["timestamp"].currentText() == "Time"
@@ -1804,6 +1983,10 @@ def test_import_browse_asks_for_the_layout(qapp, tmp_path, monkeypatch):
     # The preview names the source column, so the mapping is visible.
     assert view.preview_model.rowCount() == 3
     assert view.preview_model.headerData(1, Qt.Orientation.Horizontal) == "Hs (m) [Hs]"
+    # The path box names what was read (read-only) and the file actions wake up.
+    assert view.path_edit.text() == str(path)
+    assert window.headers_action.isEnabled() is True
+    assert window.save_data_action.isEnabled() is True
     window.close()
 
 
@@ -1818,16 +2001,19 @@ def test_cancelling_the_layout_dialog_loads_nothing(qapp, tmp_path, monkeypatch)
 
     window = MainWindow()
     view = window.import_view
-    view._browse()
+    window.import_action.trigger()
 
     assert view.series is None
     assert view._layout is None
     assert "not chosen" in view.status_label.text()
+    # Nothing was read, so the two file actions stay greyed out.
+    assert window.headers_action.isEnabled() is False
+    assert window.save_data_action.isEnabled() is False
     window.close()
 
 
 def test_choosing_the_layout_loads_a_preamble_file(qapp, tmp_path, monkeypatch):
-    """The preamble is read as data until *Rows...* places the header on line 2."""
+    """The preamble is read as data until *Headers & data rows* places the header."""
     path = _write_preamble_export(tmp_path)
     window = MainWindow()
     view = window.import_view
@@ -1838,7 +2024,11 @@ def test_choosing_the_layout_loads_a_preamble_file(qapp, tmp_path, monkeypatch):
     assert "Cannot load the data" in view.status_label.text()
 
     monkeypatch.setattr(CsvLayoutDialog, "exec", _choose_preamble_layout)
-    view._on_choose_layout()  # the "Rows..." button
+    # No record reached the preview, so the menu keeps both file actions greyed
+    # out: *Import Data* is the way back (it asks for the layout again). The
+    # wrapper the menu item calls is what re-places the header here.
+    assert window.headers_action.isEnabled() is False
+    view.choose_layout()
 
     assert view.series is not None
     assert len(view.series) == 3
@@ -2204,6 +2394,140 @@ def test_the_colour_scale_legend_follows_the_table(qapp, tmp_path):
     window.close()
 
 
+# -- Settings > Heatmap...: the palette of every heat map ------------------
+
+
+def test_the_heatmap_dialog_offers_both_kinds_with_previews(qapp):
+    """The dialog opens on the palette in use and lists each type's gradients."""
+    dialog = HeatmapColorsDialog()
+    assert dialog.windowTitle() == "Heatmap Colors"
+    assert [
+        dialog.type_combo.itemText(index)
+        for index in range(dialog.type_combo.count())
+    ] == ["Sequential", "Diverging"]
+    assert dialog.type_combo.currentData() == SEQUENTIAL
+    # The field and its label both explain what a type of scale is.
+    assert dialog.type_combo.toolTip()
+    type_label = dialog.form.labelForField(dialog.type_combo)
+    assert type_label is not None
+    assert type_label.toolTip() == dialog.type_combo.toolTip()
+    # It opens on what the tables draw with, in that type's entry.
+    assert dialog.source_palette is DEFAULT_PALETTE
+    assert dialog.selected_palette() is DEFAULT_PALETTE
+    assert dialog.palette_list.currentItem().text() == DEFAULT_PALETTE.name
+
+    def listed():
+        return [
+            find_palette(dialog.palette_list.item(row).data(Qt.ItemDataRole.UserRole))
+            for row in range(dialog.palette_list.count())
+        ]
+
+    sequential = listed()
+    assert len(sequential) >= 5
+    assert {palette.kind for palette in sequential} == {SEQUENTIAL}
+    # Every entry carries the gradient it draws, not a placeholder.
+    for row in range(dialog.palette_list.count()):
+        swatch = dialog.palette_list.item(row).icon().pixmap(
+            SWATCH_WIDTH, SWATCH_HEIGHT
+        )
+        assert swatch.isNull() is False
+        assert swatch.width() == SWATCH_WIDTH
+
+    dialog.type_combo.setCurrentIndex(1)
+    diverging = listed()
+    assert len(diverging) >= 5
+    assert {palette.kind for palette in diverging} == {DIVERGING}
+    assert dialog.selected_palette().kind == DIVERGING
+
+    # The entry chosen per type is remembered when the type is switched back.
+    dialog.palette_list.setCurrentRow(1)
+    remembered = dialog.selected_palette()
+    dialog.type_combo.setCurrentIndex(0)
+    assert dialog.selected_palette() is DEFAULT_PALETTE
+    dialog.palette_list.setCurrentRow(2)  # Viridis
+    viridis = dialog.selected_palette()
+    dialog.type_combo.setCurrentIndex(1)
+    assert dialog.selected_palette() is remembered
+    dialog.type_combo.setCurrentIndex(0)
+    assert dialog.selected_palette() is viridis
+    dialog.deleteLater()
+
+    # Opened on a palette of the other kind, it starts on that kind and entry.
+    other = HeatmapColorsDialog(None, find_palette("puor"))
+    assert other.type_combo.currentData() == DIVERGING
+    assert other.selected_palette().key == "puor"
+    other.deleteLater()
+    qapp.processEvents()
+
+
+def test_the_settings_menu_applies_the_chosen_palette_on_ok(qapp, tmp_path, monkeypatch):
+    """*Settings > Heatmap...* recolours both heat maps, and only when accepted."""
+    window = MainWindow()
+    exceedance = _load_two_months(window, tmp_path)
+    hstp = window.hstp_view
+
+    assert [action.text() for action in window.menuBar().actions()][-2] == "&Settings"
+    settings = window.menuBar().actions()[-2].menu()
+    assert [action.text() for action in settings.actions()] == ["&Heatmap..."]
+    heatmap_action = settings.actions()[0]
+    assert heatmap_action.statusTip()
+    assert DEFAULT_PALETTE.name in heatmap_action.toolTip()
+
+    # Both tabs start on the palette the window holds: the held blue.
+    assert window.heatmap_palette is DEFAULT_PALETTE
+    assert exceedance.heatmap_palette is DEFAULT_PALETTE
+    assert hstp.heatmap_palette is DEFAULT_PALETTE
+    assert _background(exceedance, 4, FIRST_MONTH_COLUMN).name() == HEAT_COLOR.name()
+
+    opened = []
+
+    class _StubDialog:
+        answer = QDialog.DialogCode.Rejected
+
+        def __init__(self, parent=None, palette=None):
+            opened.append((parent, palette))
+
+        def exec(self):
+            return self.answer
+
+        def selected_palette(self):
+            return find_palette("viridis")
+
+        def deleteLater(self):
+            pass
+
+    monkeypatch.setattr("app.views.main_window.HeatmapColorsDialog", _StubDialog)
+
+    # A cancelled dialog changes nothing: the tables keep the palette they had.
+    assert window.show_heatmap_settings() is False
+    assert opened[-1][0] is window  # the dialog sits over the window
+    assert opened[-1][1] is DEFAULT_PALETTE  # and opens on what is used
+    assert window.heatmap_palette is DEFAULT_PALETTE
+    assert _background(exceedance, 4, FIRST_MONTH_COLUMN).name() == HEAT_COLOR.name()
+
+    # *OK* applies it to both tabs, legends included, and says so.
+    _StubDialog.answer = QDialog.DialogCode.Accepted
+    assert window.show_heatmap_settings() is True
+    viridis = find_palette("viridis")
+    assert window.heatmap_palette is viridis
+    assert exceedance.heatmap_palette is viridis
+    assert hstp.heatmap_palette is viridis
+    assert exceedance.heat_scale.heat_palette is viridis
+    assert hstp.heat_scale.heat_palette is viridis
+    peak = _background(exceedance, 4, FIRST_MONTH_COLUMN)
+    assert peak.name() == palette_colour(viridis, 1.0).name()
+    assert peak.alpha() == HEAT_MAXIMUM_ALPHA  # the ramp itself is untouched
+    # The numbers are not rewritten: only their background changed.
+    assert _cell(exceedance, 4, FIRST_MONTH_COLUMN) == "50.00"
+    assert viridis.name in window.statusBar().currentMessage()
+    assert viridis.name in heatmap_action.toolTip()
+    # The next dialog opens on the palette now in use.
+    window.show_heatmap_settings()
+    assert opened[-1][1] is viridis
+    window.close()
+
+
+
 # -- the downtime tab ------------------------------------------------------
 
 
@@ -2269,7 +2593,7 @@ def test_downtime_tab_starts_empty(qapp):
     assert view.monthly_export_button.isEnabled() is False
     assert view.daily_button.isEnabled() is False
     assert view.curve_combo.count() == 0
-    assert view.years_spin.value() == 1000
+    assert view.settings == SimulationSettings()
     # No run yet, so nothing to pick: only computed days and hours are on offer.
     assert view.date_edit.isEnabled() is False
     assert view.date_edit.date() == QDate(2001, 1, 1)
@@ -2293,7 +2617,7 @@ def test_downtime_tab_lists_the_operations_of_the_sequence(qapp):
         "Install turbine",
     ]
     assert view.op_combo.currentText() == "Install turbine"
-    assert view.step_spin.value() == 60  # the interval of the file
+    assert view.settings.step_minutes == 60  # the interval of the file
     assert view.table.rowCount() == 0
     # Calling it again with the very same inputs leaves the tab as it is.
     view.set_inputs(view.series, view.sequence)
@@ -2349,7 +2673,7 @@ def test_downtime_tab_runs_the_sequence(qapp, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
     )
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     view._sweep(1)  # the whole year, one start a day at 00:00
     assert complaints == []  # no complaint, no dialog to block on
 
@@ -2389,56 +2713,243 @@ def test_downtime_tab_runs_the_sequence(qapp, monkeypatch):
     window.close()
 
 
-# -- choosing the runs a day: the whole year at those hours -------------------
+# -- the Simulation menu: the run's settings and the run itself -----------------
 
 
-def test_the_runs_per_day_dialog_says_what_the_sweep_costs(qapp):
-    from app.views.sweep_dialog import RunsPerDayDialog
+def test_the_simulation_menu_sits_beside_activities(qapp, monkeypatch):
+    """Two verbs beside *Activities*, both landing on the tab the run shows on."""
+    window = MainWindow()
+    assert [action.text() for action in window.menuBar().actions()] == [
+        "&File",
+        "&Metocean data",
+        "&Activities",
+        "&Simulation",
+        "&Settings",
+        "&Help",
+    ]
+    simulation = window.menuBar().actions()[3].menu()
+    assert [action.text() for action in simulation.actions()] == [
+        "&Simulation Settings...",
+        "&Run Simulation",
+    ]
+    settings_action, run_action = simulation.actions()
+    assert settings_action.statusTip()  # the menu bar says what each verb does
+    assert run_action.statusTip()
 
-    dialog = RunsPerDayDialog(None, runs_per_day=2, years=500)
+    # A run needs a record and a plan: either one alone is nothing to simulate.
+    assert run_action.isEnabled() is False
+    assert settings_action.isEnabled() is True  # the settings need neither
+    window.import_view.set_series(_downtime_series())
+    assert run_action.isEnabled() is False
+    first, second = _downtime_tasks()
+    window.activity_view.set_sequence(TaskSequence([first, second]))
+    assert run_action.isEnabled() is True
+    window.activity_view.set_sequence(TaskSequence())
+    assert run_action.isEnabled() is False
+    window.activity_view.set_sequence(TaskSequence([first]))
+
+    # Neither verb acts on the page the user happens to be on: tab 5 is where the
+    # settings belong and where the table appears.
+    asked = []
+    monkeypatch.setattr(
+        window.downtime_view,
+        "edit_simulation_settings",
+        lambda: asked.append("settings") or True,
+    )
+    monkeypatch.setattr(
+        window.downtime_view,
+        "run_simulation",
+        lambda: asked.append("run") or True,
+    )
+    window.tabs.setCurrentWidget(window.import_view)
+    assert window.show_simulation_settings() is True
+    assert window.tabs.currentWidget() is window.downtime_view
+    window.tabs.setCurrentWidget(window.activity_view)
+    assert window.run_simulation() is True
+    assert window.tabs.currentWidget() is window.downtime_view
+    assert asked == ["settings", "run"]
+    window.close()
+
+
+def test_the_simulation_settings_hold_a_run_with_help_on_every_entry(qapp):
+    """The four controls of a run, their defaults and what the sweep costs."""
+    from app.views.simulation_settings_dialog import SimulationSettingsDialog
+
+    dialog = SimulationSettingsDialog(None)
     try:
-        assert dialog.windowTitle() == "Downtime analysis"
+        assert dialog.windowTitle() == "Simulation Settings"
+        # The defaults: a thousand years, an hour a step, linked, once a day.
+        assert dialog.duration_spin.value() == 1000
+        assert dialog.duration_spin.minimum() == 1
+        assert dialog.duration_spin.maximum() == 100000
+        assert dialog.step_spin.value() == 60
+        assert dialog.step_spin.suffix() == " min"
+        assert dialog.linked_check.isChecked() is True
+        assert dialog.runs_spin.value() == 1
         assert dialog.runs_spin.minimum() == 1
         assert dialog.runs_spin.maximum() == 24
-        assert dialog.runs_spin.value() == 2
-        assert dialog.runs_per_day() == 2
+        assert dialog.settings() == SimulationSettings()
+
         # The hint counts the runs and names the hours before the user agrees.
-        assert "730 run(s)" in dialog.info_label.text()
-        assert "00:00 and 12:00" in dialog.info_label.text()
-        assert "500 simulated year(s)" in dialog.info_label.text()
-        dialog.runs_spin.setValue(1)  # the default: one start a day
-        assert dialog.runs_per_day() == 1
         assert "365 run(s)" in dialog.info_label.text()
         assert "at 00:00" in dialog.info_label.text()
-        dialog.runs_spin.setValue(24)  # one start an hour
+        assert "1000 simulated year(s)" in dialog.info_label.text()
+        dialog.runs_spin.setValue(2)
+        assert "730 run(s)" in dialog.info_label.text()
+        assert "00:00 and 12:00" in dialog.info_label.text()
+        dialog.runs_spin.setValue(24)
         assert "8760 run(s)" in dialog.info_label.text()
         assert "23:00" in dialog.info_label.text()
+        dialog.duration_spin.setValue(500)  # the cost follows the duration too
+        assert "500 simulated year(s)" in dialog.info_label.text()
+
+        # Every entry carries its help on hover, the field and its label alike.
+        for widget in (
+            dialog.duration_spin,
+            dialog.step_spin,
+            dialog.linked_check,
+            dialog.runs_spin,
+        ):
+            assert widget.toolTip()
+            label = dialog.form.labelForField(widget)
+            if label is not None:  # a checkbox is its own label
+                assert label.toolTip() == widget.toolTip()
+        assert dialog.info_label.toolTip()
+
+        dialog.step_spin.setValue(180)
+        dialog.linked_check.setChecked(False)
+        dialog.runs_spin.setValue(3)
+        assert dialog.settings() == SimulationSettings(
+            years=500, step_minutes=180, linked=False, runs_per_day=3
+        )
     finally:
         dialog.close()
         dialog.deleteLater()
 
 
+def test_the_settings_dialog_writes_the_run_controls(qapp, monkeypatch):
+    """An accepted dialog replaces the settings; a cancelled one changes nothing."""
+    from PySide6.QtWidgets import QDialog
+
+    from app.views.simulation_settings_dialog import SimulationSettingsDialog
+
+    window = MainWindow()
+    view = window.downtime_view
+    assert view.settings == SimulationSettings()
+
+    def accept(self) -> int:
+        self.duration_spin.setValue(50)
+        self.runs_spin.setValue(2)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(SimulationSettingsDialog, "exec", accept)
+    assert view.edit_simulation_settings() is True
+    assert view.settings.years == 50
+    assert view.settings.runs_per_day == 2
+
+    def reject(self) -> int:
+        self.duration_spin.setValue(700)
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SimulationSettingsDialog, "exec", reject)
+    assert view.edit_simulation_settings() is False
+    assert view.settings.years == 50  # the cancelled dialog wrote nothing
+    window.close()
+
+
+def test_the_settings_follow_the_record_and_a_restored_run(qapp):
+    """The step comes from the file's interval; a project's run brings its own."""
+    window = MainWindow()
+    view = window.downtime_view
+    assert view.settings.step_minutes == 60  # nothing loaded: an hour, as ever
+    view.set_inputs(_downtime_series(), TaskSequence(_downtime_tasks()))
+    assert view.settings.step_minutes == 60  # the interval of the file
+
+    restored = {
+        "start": {"month": 1, "day": 1, "hour": 12},
+        "years": 25,
+        "step_minutes": 60,
+        "linked": False,
+        "curve": 0,
+        "hours": [0, 12],
+        "runs": 730,
+        "n_ops": 2,
+        "steps": 100,
+        "censored": 0,
+        "curves": [],
+    }
+    assert view.set_run(restored) is False  # no curve: refused, the tab stays empty
+    assert view.settings.years == 1000  # and nothing was written
+
+    restored["curves"] = [
+        {
+            "downtime": [0.0, 1.0],
+            "probability": [0.0, 1.0],
+            "lower": [0.0, 1.0],
+            "upper": [0.0, 1.0],
+            "n": 730,
+        }
+    ]
+    assert view.set_run(restored) is True
+    assert view.settings == SimulationSettings(
+        years=25, step_minutes=60, linked=False, runs_per_day=2
+    )
+    window.close()
+
+
+def test_the_downtime_tab_no_longer_carries_the_run_controls(qapp):
+    """Years, step, linked and *Run* are the Simulation menu's, not the tab's."""
+    from PySide6.QtWidgets import QCheckBox, QPushButton, QSpinBox
+
+    window = MainWindow()
+    view = window.downtime_view
+    assert not hasattr(view, "years_spin")
+    assert not hasattr(view, "step_spin")
+    assert not hasattr(view, "linked_check")
+    assert not hasattr(view, "run_btn")
+    assert "Run" not in [button.text() for button in view.findChildren(QPushButton)]
+    assert not view.findChildren(QCheckBox)
+    assert not view.findChildren(QSpinBox)
+    # The hint says where the run lives now.
+    assert "Simulation > Run Simulation" in view.summary_label.text()
+    window.close()
+
+
 @needs_core
-def test_run_asks_how_many_runs_a_day_before_computing(qapp, monkeypatch):
-    """*Run* asks first: a cancelled dialog runs nothing, an answer sweeps it."""
+def test_run_simulation_sweeps_the_settings_without_a_dialog(qapp, monkeypatch):
+    """*Run Simulation* runs what the settings say: no dialog on the way."""
     window = MainWindow()
     view = window.downtime_view
     first, second = _downtime_tasks()
     view.set_inputs(_downtime_series(), TaskSequence([first, second]))
-    view.years_spin.setValue(20)
+    view.settings.years = 20
+    view.settings.runs_per_day = 3
 
-    monkeypatch.setattr(view, "_choose_runs_per_day", lambda: (False, 1))
-    assert view._run() is False  # cancelled: no simulation, no table
-    assert view.table.rowCount() == 0
-    assert view.hour_combo.count() == 0
-    assert view.date_edit.isEnabled() is False
+    asked = []
+    monkeypatch.setattr(
+        view, "edit_simulation_settings", lambda: asked.append("dialog") or True
+    )
+    assert view.run_simulation() is True
+    assert asked == []  # nothing was asked on the way
+    assert len(view._results) == 365 * 3
+    assert view._hours == [0, 8, 16]
 
-    requested = []
-    monkeypatch.setattr(view, "_choose_runs_per_day", lambda: (True, 3))
-    monkeypatch.setattr(view, "_sweep", lambda runs: requested.append(runs) or True)
-    assert view._run() is True
-    assert requested == [3]  # the answer is what was swept
+    # The same settings again are the same sweep; fewer years is another one.
+    view.settings.years = 5
+    assert view.run_simulation() is True
+    assert view._sweep_years == 5
+    assert view.settings.runs_per_day == 3  # the sweep kept its own choice
+
+    # A run without a record is refused by name and leaves the table alone.
+    view.set_inputs(None, TaskSequence([first]))
+    complaints = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
+    )
+    assert view.run_simulation() is False
+    assert complaints and "metocean" in complaints[0].lower()
     window.close()
+
 
 
 @needs_core
@@ -2451,7 +2962,7 @@ def test_a_sweep_computes_every_day_of_the_year_at_its_hours(qapp, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
     )
-    view.years_spin.setValue(20)
+    view.settings.years = 20
 
     assert view._sweep(2) is True  # twice a day: 00:00 and 12:00
     assert complaints == []
@@ -2533,7 +3044,7 @@ def test_downtime_tab_runs_a_coupled_pair(qapp, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "critical", staticmethod(lambda *args: complaints.append(args[2]))
     )
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True  # the whole year, one start a day
     assert complaints == []
     # February is the month the pair has to wait out: start there.
@@ -2570,7 +3081,7 @@ def test_downtime_export_writes_the_table_as_csv(qapp, tmp_path, monkeypatch):
     assert view.export_button.isEnabled() is False
     assert view._export_table() is None
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.export_button.isEnabled() is True
     # A series built in memory has no folder: the proposal is the home folder.
@@ -2627,9 +3138,11 @@ def test_downtime_export_writes_the_table_as_csv(qapp, tmp_path, monkeypatch):
     assert view._export_table() is None
     assert view._default_export_path() == tmp_path / "downtime_install_turbine.csv"
 
-    # A plan change greys the button out again.
+    # A plan change keeps the table - it is what the analyst is reading - and the
+    # strip above it names what moved; the next run replaces the table.
     view.set_inputs(view.series, TaskSequence([first]))
-    assert view.export_button.isEnabled() is False
+    assert view.export_button.isEnabled() is True
+    assert view._stale_banner.isHidden() is False
     window.close()
 
 
@@ -2645,7 +3158,7 @@ def test_the_downtime_graph_draws_the_table_against_downtime(qapp, monkeypatch):
     assert view.chart_button.isEnabled() is False
     assert view._show_chart() is None
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.chart_button.isEnabled() is True
     dialog = view._show_chart()
@@ -2708,9 +3221,11 @@ def test_the_downtime_graph_draws_the_table_against_downtime(qapp, monkeypatch):
         # Another curve is another column of the same run, not a new simulation.
         runs = []
         sweeps = []
-        original = view._run
+        original = view.run_simulation
         original_sweep = view._sweep
-        monkeypatch.setattr(view, "_run", lambda: runs.append(1) or original())
+        monkeypatch.setattr(
+            view, "run_simulation", lambda: runs.append(1) or original()
+        )
         monkeypatch.setattr(
             view, "_sweep", lambda runs=1: sweeps.append(runs) or original_sweep(runs)
         )
@@ -2762,12 +3277,14 @@ def test_the_downtime_graph_draws_the_table_against_downtime(qapp, monkeypatch):
 
 
 @needs_core
-def test_a_refused_run_or_a_new_plan_closes_the_downtime_graph(qapp, monkeypatch):
+def test_a_refused_run_closes_the_downtime_graph_and_a_new_plan_keeps_it(
+    qapp, monkeypatch
+):
     window = MainWindow()
     view = window.downtime_view
     first, second = _downtime_tasks()
     view.set_inputs(_downtime_series(), TaskSequence([first, second]))
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     dialog = view._show_chart()
     assert dialog.isVisible() is True
@@ -2777,16 +3294,18 @@ def test_a_refused_run_or_a_new_plan_closes_the_downtime_graph(qapp, monkeypatch
         QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
     )
     # The model reads the record's own interval: 30 min is not one of its steps.
-    view.step_spin.setValue(30)
+    view.settings.step_minutes = 30
     assert view._sweep(1) is False
     assert dialog.isVisible() is False
     assert complaints and "1 h apart" in complaints[0]
 
-    # The graph also goes with the plan it was run for: another sequence is
-    # another set of columns, so the window is closed rather than left stale.
+    # The graph also stays with the run it was drawn for: another plan is named in
+    # the strip above the table, not a reason to close the picture.
     assert view._show_chart().isVisible() is True
     view.set_inputs(view.series, TaskSequence([first]))
-    assert dialog.isVisible() is False
+    assert dialog.isVisible() is True
+    assert view._stale_banner.isHidden() is False
+    assert 'task "Install turbine" was removed' in view._stale_detail.text()
     window.close()
 
 
@@ -2805,7 +3324,7 @@ def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch
     assert view._export_monthly() is None
     assert view._default_monthly_path().name == "monthly_install_turbine.csv"
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.monthly_export_button.isEnabled() is True
 
@@ -2849,9 +3368,11 @@ def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch
     )
     assert view._export_monthly() is None
 
-    # A plan change greys the buttons out again.
+    # A plan change keeps the table and its two buttons; the strip above the table
+    # says the plan behind it moved.
     view.set_inputs(view.series, TaskSequence([first]))
-    assert view.monthly_export_button.isEnabled() is False
+    assert view.monthly_export_button.isEnabled() is True
+    assert view._stale_banner.isHidden() is False
     window.close()
 
 
@@ -2869,7 +3390,7 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
     assert view.daily_curves(daily.DOWNTIME_METRIC) is None
     assert view.daily_curves("no such metric") is None
 
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     assert view.daily_button.isEnabled() is True
     # The scope offers the whole project first, then every task in plan order.
@@ -2879,6 +3400,12 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
     try:
         assert dialog.isVisible() is True
         assert dialog.tab is view
+        # No method of the window may shadow a Qt virtual: Qt calls
+        # QPaintDevice.metric() itself while painting the window, so an override
+        # of that name raised a TypeError as soon as the graph was drawn.
+        assert "metric" not in vars(daily_chart.DailyChartDialog)
+        assert dialog.metric_name() == daily.DOWNTIME_METRIC
+        assert dialog.scope() == 0
         assert [
             dialog.metric_combo.itemText(index)
             for index in range(dialog.metric_combo.count())
@@ -2985,12 +3512,14 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
 
 
 @needs_core
-def test_a_refused_run_or_a_new_plan_closes_the_daily_graph(qapp, monkeypatch):
+def test_a_refused_run_closes_the_daily_graph_and_a_new_plan_keeps_it(
+    qapp, monkeypatch
+):
     window = MainWindow()
     view = window.downtime_view
     first, second = _downtime_tasks()
     view.set_inputs(_downtime_series(), TaskSequence([first, second]))
-    view.years_spin.setValue(50)
+    view.settings.years = 50
     assert view._sweep(1) is True
     dialog = view._show_daily_chart()
     assert dialog.isVisible() is True
@@ -3000,15 +3529,152 @@ def test_a_refused_run_or_a_new_plan_closes_the_daily_graph(qapp, monkeypatch):
         QMessageBox, "warning", staticmethod(lambda *args: complaints.append(args[2]))
     )
     # The model reads the record's own interval: 30 min is not one of its steps.
-    view.step_spin.setValue(30)
+    view.settings.step_minutes = 30
     assert view._sweep(1) is False
     assert dialog.isVisible() is False
     assert complaints and "1 h apart" in complaints[0]
 
-    # The graph also goes with the plan it was run for.
+    # The graph also stays with the run it was drawn for: another plan is named in
+    # the strip above the table, not a reason to close the picture.
     assert view._show_daily_chart().isVisible() is True
     view.set_inputs(view.series, TaskSequence([first]))
-    assert dialog.isVisible() is False
+    assert dialog.isVisible() is True
+    assert view._stale_banner.isHidden() is False
+    window.close()
+
+
+# -- the strip that says a run is older than its inputs ----------------------
+
+
+@needs_core
+def test_the_strip_names_the_settings_that_moved_since_the_run(qapp):
+    """The table stays and the strip above it says which control moved."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    # Nothing has been run, so nothing can be out of date.
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+
+    view.settings.years = 50
+    assert view.run_simulation() is True
+    assert view._stale_banner.isHidden() is True  # the table is the run it describes
+
+    # The settings dialog's OK writes the settings in one go: the table the analyst
+    # is reading stays, and the strip names every control that moved, in the tab's
+    # own words - with the starts the new choice would compute.
+    view.set_settings(
+        SimulationSettings(years=60, step_minutes=60, linked=False, runs_per_day=2)
+    )
+    assert view._stale_banner.isHidden() is False
+    detail = view._stale_detail.text()
+    assert "simulated years 50 -> 60" in detail
+    assert "mode linked (influence periods) -> independent baseline" in detail
+    assert "runs a day 1 -> 2 (00:00 and 12:00)" in detail
+    assert "timestep" not in detail  # the record's interval, and it did not move
+    assert view.table.rowCount() > 0  # the old table is still there to read
+
+    # The strip's own button runs those settings, and the warning goes with the
+    # table it was warning about.
+    assert view._stale_button.text() == "Run Simulation"
+    view._stale_button.click()
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+    assert view._sweep_years == 60
+    assert view._hours == [0, 12]
+    window.close()
+
+
+@needs_core
+def test_the_strip_names_what_moved_in_the_record_and_the_plan(qapp):
+    """Every input of a run is named: a task, a task's limit, the record itself."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    view.settings.years = 20
+    assert view.run_simulation() is True
+    assert view._stale_banner.isHidden() is True
+
+    # A limit edited in the Activities tab, named with the field that moved.
+    first.max_wind = 25.0
+    view.set_inputs(view.series, view.sequence)
+    assert view._stale_banner.isHidden() is False
+    assert 'task "Export cable": maximum wind 20 -> 25 m/s' in view._stale_detail.text()
+
+    # Another plan: the task that went is named.
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert 'task "Install turbine" was removed' in view._stale_detail.text()
+
+    # Another record: the run read the old one, and the strip says which was which.
+    view.set_inputs(_downtime_series(periods=720), view.sequence)
+    detail = view._stale_detail.text()
+    assert (
+        "the metocean record is another one: 720 sample(s) of 60 min "
+        "(was 8,784 sample(s) of 60 min)" in detail
+    )
+    assert view.table.rowCount() > 0  # still the table of the run on screen
+
+    # The same samples built again are the same record - the strip compares the
+    # numbers, not the object - so only the plan still differs.
+    view.set_inputs(_downtime_series(), view.sequence)
+    detail = view._stale_detail.text()
+    assert "the metocean record" not in detail
+    assert 'task "Install turbine" was removed' in detail
+
+    # Running again answers for all of them at once, and the strip goes.
+    assert view.run_simulation() is True
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+    window.close()
+
+
+@needs_core
+def test_a_restored_run_is_older_than_what_moves_after_it(qapp):
+    """A project's stored table is a run too: the strip compares against it."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    assert view.set_run(
+        {
+            "start": {"month": 1, "day": 1, "hour": 0},
+            "years": 25,
+            "step_minutes": 60,
+            "linked": True,
+            "curve": 0,
+            "hours": [0],
+            "runs": 365,
+            "n_ops": 2,
+            "steps": 100,
+            "censored": 0,
+            "curves": [
+                {
+                    "downtime": [0.0, 1.0],
+                    "probability": [0.0, 1.0],
+                    "lower": [0.0, 1.0],
+                    "upper": [0.0, 1.0],
+                    "n": 365,
+                }
+            ],
+        }
+    ) is True
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
+
+    # The inputs the file came back with are its reference point: a plan edited
+    # over a restored table is named above it, like any other run.
+    view.set_inputs(view.series, TaskSequence([first]))
+    assert 'task "Install turbine" was removed' in view._stale_detail.text()
+    assert view._stale_banner.isHidden() is False
+
+    # *Run Simulation* replaces the stored table with a computed one.
+    assert view.run_simulation() is True
+    assert view._restored is None
+    assert view.stale_changes() == []
+    assert view._stale_banner.isHidden() is True
     window.close()
 
 
@@ -3593,4 +4259,243 @@ def test_an_all_negative_record_keeps_one_sample(qapp, tmp_path):
     )
     assert view.preview_model.rowCount() == 3
     assert not view._excluded_rows
+    window.close()
+
+
+# -- the Help menu: the application about itself, and the two links out --------
+
+
+def test_the_help_menu_closes_the_bar(qapp):
+    """*Help* sits after *Settings*, with the four items a user may need."""
+    window = MainWindow()
+    assert [action.text() for action in window.menuBar().actions()][-1] == "&Help"
+    help_menu = window.menuBar().actions()[-1].menu()
+    assert [action.text() for action in help_menu.actions()] == [
+        "&About",
+        "&Licence",
+        "GitHub &repository",
+        "Check for &updates",
+    ]
+    about, licence, repository, updates = help_menu.actions()
+    for action in (about, licence, repository, updates):
+        assert action.statusTip()  # the menu bar says what each item does
+        # Nothing here reads the record, the plan or the run: no greyed item.
+        assert action.isEnabled() is True
+    assert window.about_action is about
+    assert window.licence_action is licence
+    assert window.repository_action is repository
+    assert window.update_action is updates
+    # The two links name the address they open, so the item explains itself.
+    assert REPOSITORY_URL in repository.statusTip()
+    assert LATEST_RELEASE_URL in updates.statusTip()
+    window.close()
+
+
+def test_the_about_box_names_the_version_and_the_work(qapp):
+    """*Help > About*: the name, the version, the author and what it is for."""
+    dialog = AboutDialog()
+    assert dialog.windowTitle() == f"About {APP_NAME}"
+    assert dialog.name_label.text() == APP_NAME
+    assert dialog.version_label.text() == f"Version {__version__}"
+    assert dialog.author_label.text() == f"Author: {AUTHOR}"
+
+    # The three identity lines stand under the icon in that order - name, the
+    # version this copy runs, then who publishes it.
+    header = dialog.layout().itemAt(0).layout()
+    identity = header.itemAt(1).layout()
+    assert [identity.itemAt(index).widget().text() for index in range(3)] == [
+        APP_NAME,
+        f"Version {__version__}",
+        f"Author: {AUTHOR}",
+    ]
+
+    # The summary is prose in paragraphs, one paragraph per subject.
+    assert len(PURPOSE_PARAGRAPHS) >= 4
+    for paragraph in PURPOSE_PARAGRAPHS:
+        assert len(paragraph.split()) >= 20, paragraph
+    text = dialog.summary.toPlainText()
+    assert text == purpose_summary()
+    assert text.count("\n\n") == len(PURPOSE_PARAGRAPHS) - 1  # blank lines between
+    # ...and short enough to be read: the brief allows at most 150 lines.
+    assert 0 < len(text.splitlines()) <= 150
+    assert "GNU General Public License" in text  # what it may be used for
+    assert "Markov" in text  # how the downtime is computed
+
+    # A read-only page with one way out: nothing to fill in, nothing to choose.
+    assert dialog.summary.isReadOnly() is True
+    buttons = dialog.findChildren(QDialogButtonBox)
+    assert len(buttons) == 1
+    assert [button.text() for button in buttons[0].buttons()] == ["Close"]
+    dialog.deleteLater()
+
+
+def test_the_licence_box_shows_the_file_that_ships(qapp):
+    """*Help > Licence*: the ``LICENSE`` text itself, read from the file."""
+    dialog = LicenceDialog()
+    path = licence_path()
+    assert path is not None and path.name == "LICENSE"
+    assert dialog.source_path == path
+    # Where this machine keeps the file is not on screen: the reader gets the
+    # terms, not a folder name.
+    assert str(path) not in dialog.path_label.text()
+    assert dialog.path_label.isVisibleTo(dialog) is False
+
+    text = dialog.viewer.toPlainText()
+    assert text.lstrip().startswith("GNU GENERAL PUBLIC LICENSE")
+    assert "Version 3" in text
+    assert dialog.viewer.isReadOnly() is True
+    # The same words as the file, character for character: nothing is retyped.
+    assert text == path.read_text(encoding="utf-8", errors="replace")
+    dialog.deleteLater()
+
+
+def test_a_missing_licence_file_says_so(qapp, monkeypatch):
+    """A copy that lost the file explains itself instead of showing nothing."""
+    monkeypatch.setattr("app.views.licence_dialog.licence_path", lambda: None)
+    dialog = LicenceDialog()
+    assert dialog.source_path is None
+    assert dialog.viewer.toPlainText() == ""
+    assert "was not found" in dialog.intro_label.text()
+    # ...and where it looked, which is the one case the hint helps.
+    assert "Searched for LICENSE" in dialog.path_label.text()
+    assert dialog.path_label.isVisibleTo(dialog) is True
+    dialog.deleteLater()
+
+
+def test_the_two_help_dialogs_open_over_the_window(qapp, monkeypatch):
+    """*About* and *Licence* are the window's dialogs, shown and then dropped."""
+    window = MainWindow()
+    calls = []
+
+    class _StubDialog:
+        def __init__(self, parent=None):
+            calls.append(("built", parent))
+
+        def exec(self):
+            calls.append("shown")
+
+        def deleteLater(self):
+            calls.append("dropped")
+
+    monkeypatch.setattr("app.views.main_window.AboutDialog", _StubDialog)
+    window.about_action.trigger()
+    assert calls == [("built", window), "shown", "dropped"]
+
+    monkeypatch.setattr("app.views.main_window.LicenceDialog", _StubDialog)
+    window.licence_action.trigger()
+    assert calls[3:] == [("built", window), "shown", "dropped"]
+    window.close()
+
+
+def test_the_two_help_links_open_the_project_and_its_releases(qapp, monkeypatch):
+    """The items that leave the application, and what the user is told."""
+    window = MainWindow()
+    opened = []
+    monkeypatch.setattr(
+        "app.views.main_window._open_url", lambda url: opened.append(url) or True
+    )
+
+    window.repository_action.trigger()
+    assert opened == [REPOSITORY_URL]
+    assert window.statusBar().currentMessage() == (
+        f"Opened the project page: {REPOSITORY_URL}"
+    )
+
+    window.update_action.trigger()
+    assert opened == [REPOSITORY_URL, LATEST_RELEASE_URL]
+    assert window.statusBar().currentMessage() == (
+        f"Opened the latest release page: {LATEST_RELEASE_URL}"
+    )
+
+    # A machine with no browser is told the address instead of nothing at all.
+    monkeypatch.setattr("app.views.main_window._open_url", lambda url: False)
+    assert window.check_for_updates() is False
+    assert window.statusBar().currentMessage() == (
+        f"Could not open the latest release page - visit {LATEST_RELEASE_URL} "
+        "in a browser."
+    )
+    window.close()
+
+
+# -- the glyphs on the menu bar --------------------------------------------
+
+
+def _drawn(icon) -> object:
+    """The 16 px drawing an icon holds, which is what a menu shows."""
+    return icon.pixmap(QSize(16, 16)).toImage()
+
+
+def _leaf_items(window) -> list:
+    """Every action of the bar that is not a menu title, in the bar's order."""
+    return [
+        action
+        for title in window.menuBar().actions()
+        for action in title.menu().actions()
+    ]
+
+
+def test_every_menu_item_carries_a_glyph_and_no_title_does(qapp):
+    """The bar says what an item does twice: in a word and in a picture."""
+    window = MainWindow()
+    titles = window.menuBar().actions()
+    assert len(titles) == 6
+    pictures = []
+    for title in titles:
+        assert title.icon().isNull() is True, title.text()  # a title is a word
+        assert title.menu().actions()
+        for action in title.menu().actions():
+            assert action.icon().isNull() is False, action.text()
+            # Sixteen items, sixteen drawings: no two of them share a picture, so the
+            # shape of an entry says which entry it is.
+            drawn = _drawn(action.icon())
+            if any(drawn == other for other in pictures):
+                raise AssertionError(f"{action.text()} repeats another item's glyph")
+            pictures.append(drawn)
+    assert len(pictures) == 16
+    window.close()
+
+
+def test_a_greyed_out_item_keeps_its_picture(qapp):
+    """Four items start greyed out, and a greyed item is still a shape, not a smudge."""
+    window = MainWindow()
+    greyed = [action for action in _leaf_items(window) if action.isEnabled() is False]
+    assert [action.text() for action in greyed] == [
+        "Headers && data rows",
+        "Save Metocean data",
+        "Save Sequence",
+        "&Run Simulation",
+    ]
+    for action in greyed:
+        icon = action.icon()
+        assert icon.isNull() is False, action.text()
+        # The disabled drawing is the one the menu shows, and it is not the normal one
+        # faded: it was painted in a colour chosen to read at this stroke width.
+        disabled = icon.pixmap(QSize(16, 16), QIcon.Mode.Disabled).toImage()
+        assert disabled != _drawn(icon), action.text()
+        assert any(
+            disabled.pixelColor(x, y).alpha() > 0
+            for y in range(disabled.height())
+            for x in range(disabled.width())
+        ), action.text()
+    window.close()
+
+
+def test_the_bar_repaints_its_glyphs_when_the_palette_changes(qapp):
+    """A theme switch reaches the pictures too, and leaves nothing of the old one."""
+    window = MainWindow()
+    before = _drawn(window.about_action.icon())
+    palette = QApplication.instance().palette()
+    dark = QPalette(palette)
+    dark.setColor(QPalette.ColorRole.Window, QColor("#2b2b2b"))
+    dark.setColor(QPalette.ColorRole.Text, QColor("#ffffff"))
+    try:
+        QApplication.instance().setPalette(dark)
+        QApplication.sendEvent(window, QEvent(QEvent.Type.ApplicationPaletteChange))
+        assert _drawn(window.about_action.icon()) != before
+        # Every item is repainted, not only the one that was looked at.
+        assert all(action.icon().isNull() is False for action in _leaf_items(window))
+    finally:
+        QApplication.instance().setPalette(palette)
+        QApplication.sendEvent(window, QEvent(QEvent.Type.ApplicationPaletteChange))
+    assert _drawn(window.about_action.icon()) == before
     window.close()

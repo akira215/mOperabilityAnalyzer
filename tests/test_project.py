@@ -446,7 +446,7 @@ def test_a_computed_run_is_the_table_the_file_shows(qapp, tmp_path):
     window.activity_view.set_sequence(_sweep_plan())
     view = window.downtime_view
     view.set_inputs(window.import_view.series, window.activity_view.sequence)
-    view.years_spin.setValue(2)
+    view.settings.years = 2
     assert view._sweep(2) is True  # twice a day: 00:00 and 12:00, the whole year
 
     computed = [
@@ -479,6 +479,11 @@ def test_a_computed_run_is_the_table_the_file_shows(qapp, tmp_path):
     ]
     assert restored.start_label() == "1 January 00:00"
     assert "P50" in restored.summary_label.text()
+    # The run's controls come back in the settings too: *Run Simulation* reproduces it.
+    assert restored.settings.years == 2
+    assert restored.settings.runs_per_day == 2
+    assert restored.settings.step_minutes == 60
+    assert restored.settings.linked is True
     window.close()
     opened.close()
 
