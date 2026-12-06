@@ -1,5 +1,19 @@
 # Releases
 
+
+## How to proceed to release
+
+Here's the plan:
+
+1. __Bump the version__ (`gui/app/__init__.py`: `0.1.0` → `0.2.0`) — this drives the bundle name, `--version`, the About dialog and the artifact names.
+2. __Write the release notes__ (`releases/v0.2.0/RELEASE_NOTES.md`) — the workflow's `publish` job reads exactly that path for `gh release create --notes-file`.
+3. __Add a download page__ (`releases/v0.2.0/README.md`) and refresh `releases/README.md`, matching what v0.1.0 carries.
+4. __Commit, tag `v0.2.0`, push__ the commit and the tag — the tag push triggers `.github/workflows/release.yml`, which builds Windows / Linux / macOS and publishes the GitHub release.
+5. __Watch the run__ to completion via the GitHub API (no `gh` CLI here) and verify the assets.
+
+
+## Current situation
+
 Packaged builds of **Marine Operability Analysis**: each folder holds the
 downloadable artifacts of one version, one subfolder per platform.
 
