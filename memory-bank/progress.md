@@ -64,6 +64,10 @@
     monthly frame has the same pair (`monthly_frame`, `DailyChartDialog` - six P25 - P90 curves).
     **A run outlives its inputs**: an amber strip above the table names what moved since it was
     computed (settings, record, plan - `analysis/staleness.py`) and carries its own *Run Simulation*.
+- **Heat map palettes** (`views/heat.py`, `views/heatmap_colors_dialog.py`) - **Settings > Heatmap...**
+  offers 7 **sequential** (Ocean keeps `#1f77b4`) and 6 **diverging** scales, each listed as the gradient
+  it draws (painted on `Base` with the same alpha ramp); *OK* recolours both tables and both legends
+  (backgrounds only - no reset, no recomputation), *Cancel* changes nothing; session state, not `.mopr`.
 - **One project file** (`models/project.py`, *File* menu in `main_window.py`) - `Project` writes and
   reads one `.mopr`: plain JSON with `PROJECT_VERSION = 1`, the app's name / version / timestamp, the
   metocean **canonical frame** as CSV text (plus column map and `data_notes`), the sequence's
@@ -73,14 +77,12 @@
 - **Application identity** (`resources.py`, `res/`, `tools/build_icons.py`) - one master PNG expanded
   into the PNG ladder, `.ico`, `.icns`, iconset and Linux `.desktop` by `install_app_icon()`;
   `ensure_windowed_platform()` so a leftover `QT_QPA_PLATFORM=offscreen` cannot hide the window.
-- **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) -
-  one *onedir* bundle per platform: `marine_operability.spec`, `make_release.py` (CMake + Ninja
-  fallback -> PyInstaller -> the bundle's own `--selftest` as a gate -> staging -> zip / tar.gz ->
-  `SHA256SUMS.txt`), `build_windows.ps1` / `build_unix.sh` and a Linux `install.sh`. The workflow
-  builds `windows-latest` / `ubuntu-22.04` / `macos-15-intel` (Intel-only: the arm64 images refuse
-  this repository) and publishes **v0.1.0** idempotently; `--version` / `--selftest` answer without
-  Qt, a display or a data file.
-- **Tests** (`tests/`) - **404 passed, 0 skipped** (~6 s): the models and their refusals, both analyses,
+- **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) - one
+  *onedir* bundle per platform (`marine_operability.spec`, `make_release.py`: CMake + Ninja fallback ->
+  PyInstaller -> the bundle's own `--selftest` as a gate -> zip / tar.gz -> `SHA256SUMS.txt`), the two
+  build scripts and a Linux `install.sh`; CI builds `windows-latest` / `ubuntu-22.04` / `macos-15-intel`
+  (Intel-only) and publishes **v0.1.0** idempotently; `--version` / `--selftest` need no Qt.
+- **Tests** (`tests/`) - **411 passed, 0 skipped** (~6 s): the models and their refusals, both analyses,
   the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and **§6.4.4
   type 1's group** counted by hand, determinism), the daily grids, the project document, the bridge
   against the real DLL, the spline and the gap filler, the tables / exports, the charts, every GUI tab.
@@ -107,7 +109,7 @@
   old runs-a-day dialog (`views/sweep_dialog.py`) is gone.
 - **The linked model is the only core** and the five tabs all work: import, exceedance, Hs / Tp,
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
-- `python -m pytest tests -q` -> **404 passed, 0 skipped** (~6 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **411 passed, 0 skipped** (~6 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt`

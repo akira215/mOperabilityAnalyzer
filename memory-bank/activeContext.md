@@ -2,28 +2,42 @@
 
 ## Current Work Focus
 
-**A Metocean menu item that did something brings tab 1 forward**: `ImportView.recordShown` - emitted
-by the three wrappers only, after a record was built or a table written - reaches
-`MainWindow._show_metocean_tab`, so *Import Data*, *Headers & data rows* and *Save Metocean data* show
-their result on tab 1 and a cancelled dialog leaves the page alone. **404 tests green**
-(`python -m pytest tests -q`, ~6 s; the process sometimes exits 0xC0000005 *after* "404 passed" -
-pre-existing Qt/core teardown).
+**Settings > Heatmap...: one palette for every heat map.** `&Settings` closes the menu bar
+(`&File`, `&Meteocean data`, `&Activities`, `&Simulation`, `&Settings`) and its single
+*Heatmap...* opens `HeatmapColorsDialog` - Sequential (7) / Diverging (6) palettes, each with a
+gradient swatch; *OK* pushes the choice to both analysis tabs and their legends, *Cancel* leaves
+them alone. The default is still the held blue, so nothing looks different until asked.
+**411 tests green** (`python -m pytest -q`, ~6 s; the process sometimes exits 0xC0000005 *after*
+"411 passed" - pre-existing Qt/core teardown).
 
-## Last Session - the record's own page
+## Last Session - the heat map palette
 
-- `views/import_view.py`: new `recordShown = Signal()`; the three wrappers announce a real result
-  (`import_data` / `choose_layout` when `_browse` / `_on_choose_layout` return `True`, `save_table` when
-  `_save_table` returns a path). Those handlers now return `bool` - `_load()` answers
-  `series is not None` (a failed load clears it in `_apply_mapping`) - so a cancelled file dialog, a
-  cancelled layout window or an unreadable file announces nothing.
-- `views/main_window.py`: `import_view.recordShown.connect(self._show_metocean_tab)`;
-  `_show_metocean_tab` is `tabs.setCurrentWidget(import_view)`, resolved by widget, beside
-  `_show_activity_tab` and the two Simulation slots.
-- Tests: `test_a_metocean_menu_item_brings_the_import_tab_forward` walks all three verbs, accepted and
-  cancelled each (403 -> 404 passed); it fails with the connection removed.
+- `views/heat.py`: frozen `HeatPalette(key, name, kind, stops)`, `SEQUENTIAL` / `DIVERGING`,
+  `SEQUENTIAL_PALETTES` (Ocean = default, one stop `#1f77b4`) / `DIVERGING_PALETTES`, and
+  `palettes_for()` / `find_palette()` / `palette_colour()` (clamped linear RGB interpolation).
+  `heat_fraction()` split out of `heat_alpha()`; `heat_colour(value, maximum, palette=None)`.
+  `HeatTintMixin.heat_palette` + `set_heat_palette()` and `HeatScale.set_heat_palette()` repaint
+  `BackgroundRole` only (no reset).
+- `views/heatmap_colors_dialog.py` (new): `HeatmapColorsDialog` + `palette_swatch()` (the ramp
+  over `Base` with the same alpha ramp); type combo refills the list, the entry chosen per type is
+  remembered, key in `UserRole`, `selected_palette()`.
+- `views/main_window.py`: `self.heatmap_palette = DEFAULT_PALETTE`, `&Settings` -> `&Heatmap...`
+  (status tip + "Currently ..." tooltip), `show_heatmap_settings()` (applies only on
+  `QDialog.DialogCode.Accepted`, then `deleteLater()`), `set_heatmap_palette()` (both views,
+  status bar, tooltip).
+- `exceedance_view` / `hstp_view`: `heatmap_palette` + `set_heatmap_palette()` forwarding to the
+  model and the legend; "strongest blue" -> "strongest shade" in docs and tooltips.
+- Tests: `test_heat.py` +5 (registry, interpolation/clamping, hue-only change, model repaint,
+  legend palette); `test_gui_smoke.py` +2 (dialog lists/previews/type memory, the menu applies on
+  *OK* and not on *Cancel*) and both menu-list assertions now end with `&Settings` (404 -> 411).
+- README: the workflow line, both heat-map paragraphs, a new *Settings > Heatmap...* paragraph and
+  the menu note.
 
 ## Active Decisions
 
+- **The heat map palette is session state, applied on *OK* only**: window-wide, pushed to both
+  views by `MainWindow`, never written to a `.mopr`; `HEAT_COLOR` still colours the Gantt bars and
+  remains the default ramp, and the square-root alpha ramp is the same for every palette.
 - **The table on screen is never thrown away by an input change** - it is what the analyst is reading;
   the strip says what moved and the next *Run Simulation* replaces table and strip together. Task
   **ordering** is not a change (the same graph is the same downtime); a rebuilt record with the same

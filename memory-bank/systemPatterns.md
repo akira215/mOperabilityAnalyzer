@@ -61,6 +61,15 @@ Layered, with the heavy computation isolated from the UI:
 - **Model/view for anything large**: the preview, the range table and the Hs-Tp table are
   `QAbstractTableModels` over numpy arrays - cost per *visible* cell, look and weight from model roles
   (never per-cell styling), so a test can assert the appearance; look lives in `range_table` / `heat`.
+- **One heat map palette, chosen in `&Settings`**: `views/heat.py` owns the frozen `HeatPalette`
+  (`key`, `name`, `kind`, `stops`), `SEQUENTIAL_PALETTES` (7; Ocean keeps the original `#1f77b4` as a
+  one-stop flat hue) and `DIVERGING_PALETTES` (6), plus `palette_colour()` (clamped linear RGB
+  interpolation between stops), `heat_fraction()`, `heat_alpha()` and `heat_colour(value, maximum,
+  palette)`. The square-root alpha ramp (max 190) is palette-independent, so a palette changes the hue
+  only; `HeatTintMixin.set_heat_palette` / `HeatScale.set_heat_palette` repaint `BackgroundRole` (no
+  model reset), `heatmap_colors_dialog.py` previews each ramp as a swatch painted on `Base`, and
+  `MainWindow.set_heatmap_palette` pushes the accepted palette to both views - *OK* only, session
+  state (a `.mopr` file does not carry it).
 - **One CSV writer**: `save_series_csv` / `hstp_frame` / `exceedance_frame` / `downtime_frame` /
   `monthly_frame` go through `write_csv_frame` (UTF-8, no index, `OSError` -> `MetoceanFormatError`).
 - **One band convention for every table**: edges from 0 by the step to the first edge at or above the
@@ -138,9 +147,9 @@ Layered, with the heavy computation isolated from the UI:
   `sweep_hours` / `sweep_starts` / `hours_label` / `date_label`, `downtime_table` / `downtime_frame`,
   `monthly_frame`, `timestep_minutes`, `SimulationSettings`), `staleness` (`RunSnapshot`, `take`,
   `changes`, `series_digest`), `daily`, `exceedance`, `hstp`, `schedule`.
-- `gui/app/views/` - the five tabs (+ `downtime_chart`, `daily_chart`, `simulation_settings_dialog`),
-  `main_window`, the shared `range_table` / `heat`; `resources.py` + `res/` + `tools/build_icons.py`;
-  `docs/` and `testfiles/` are git-ignored reference.
+- `gui/app/views/` - the five tabs (+ `downtime_chart`, `daily_chart`, `simulation_settings_dialog`,
+  `heatmap_colors_dialog`), `main_window`, the shared `range_table` / `heat`; `resources.py` + `res/` +
+  `tools/build_icons.py`; `docs/` and `testfiles/` are git-ignored reference.
 
 ## Critical Implementation Paths
 

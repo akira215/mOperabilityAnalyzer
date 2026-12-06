@@ -63,7 +63,20 @@ from app.views.exceedance_table_model import (
     ExceedanceTableModel,
 )
 from app.views.exceedance_view import BoundHeader, YearDividerDelegate
-from app.views.heat import HEAT_COLOR, HEAT_MAXIMUM_ALPHA
+from app.views.heat import (
+    DEFAULT_PALETTE,
+    DIVERGING,
+    HEAT_COLOR,
+    HEAT_MAXIMUM_ALPHA,
+    SEQUENTIAL,
+    find_palette,
+    palette_colour,
+)
+from app.views.heatmap_colors_dialog import (
+    SWATCH_HEIGHT,
+    SWATCH_WIDTH,
+    HeatmapColorsDialog,
+)
 from app.views.hstp_grid import HsTpGrid
 from app.views.hstp_table_model import (
     FIRST_TP_COLUMN,
@@ -112,12 +125,13 @@ def test_metocean_menu_mirrors_the_file_actions(qapp, tmp_path):
     window = MainWindow()
     view = window.import_view
     # The new menu sits right after File, with its three items in that order, and
-    # the Simulation menu closes the bar.
+    # the Settings menu closes the bar.
     assert [action.text() for action in window.menuBar().actions()] == [
         "&File",
         "&Metocean data",
         "&Activities",
         "&Simulation",
+        "&Settings",
     ]
     metocean_menu = window.menuBar().actions()[1].menu()
     assert [action.text() for action in metocean_menu.actions()] == [
@@ -2364,6 +2378,140 @@ def test_the_colour_scale_legend_follows_the_table(qapp, tmp_path):
     window.close()
 
 
+# -- Settings > Heatmap...: the palette of every heat map ------------------
+
+
+def test_the_heatmap_dialog_offers_both_kinds_with_previews(qapp):
+    """The dialog opens on the palette in use and lists each type's gradients."""
+    dialog = HeatmapColorsDialog()
+    assert dialog.windowTitle() == "Heatmap Colors"
+    assert [
+        dialog.type_combo.itemText(index)
+        for index in range(dialog.type_combo.count())
+    ] == ["Sequential", "Diverging"]
+    assert dialog.type_combo.currentData() == SEQUENTIAL
+    # The field and its label both explain what a type of scale is.
+    assert dialog.type_combo.toolTip()
+    type_label = dialog.form.labelForField(dialog.type_combo)
+    assert type_label is not None
+    assert type_label.toolTip() == dialog.type_combo.toolTip()
+    # It opens on what the tables draw with, in that type's entry.
+    assert dialog.source_palette is DEFAULT_PALETTE
+    assert dialog.selected_palette() is DEFAULT_PALETTE
+    assert dialog.palette_list.currentItem().text() == DEFAULT_PALETTE.name
+
+    def listed():
+        return [
+            find_palette(dialog.palette_list.item(row).data(Qt.ItemDataRole.UserRole))
+            for row in range(dialog.palette_list.count())
+        ]
+
+    sequential = listed()
+    assert len(sequential) >= 5
+    assert {palette.kind for palette in sequential} == {SEQUENTIAL}
+    # Every entry carries the gradient it draws, not a placeholder.
+    for row in range(dialog.palette_list.count()):
+        swatch = dialog.palette_list.item(row).icon().pixmap(
+            SWATCH_WIDTH, SWATCH_HEIGHT
+        )
+        assert swatch.isNull() is False
+        assert swatch.width() == SWATCH_WIDTH
+
+    dialog.type_combo.setCurrentIndex(1)
+    diverging = listed()
+    assert len(diverging) >= 5
+    assert {palette.kind for palette in diverging} == {DIVERGING}
+    assert dialog.selected_palette().kind == DIVERGING
+
+    # The entry chosen per type is remembered when the type is switched back.
+    dialog.palette_list.setCurrentRow(1)
+    remembered = dialog.selected_palette()
+    dialog.type_combo.setCurrentIndex(0)
+    assert dialog.selected_palette() is DEFAULT_PALETTE
+    dialog.palette_list.setCurrentRow(2)  # Viridis
+    viridis = dialog.selected_palette()
+    dialog.type_combo.setCurrentIndex(1)
+    assert dialog.selected_palette() is remembered
+    dialog.type_combo.setCurrentIndex(0)
+    assert dialog.selected_palette() is viridis
+    dialog.deleteLater()
+
+    # Opened on a palette of the other kind, it starts on that kind and entry.
+    other = HeatmapColorsDialog(None, find_palette("puor"))
+    assert other.type_combo.currentData() == DIVERGING
+    assert other.selected_palette().key == "puor"
+    other.deleteLater()
+    qapp.processEvents()
+
+
+def test_the_settings_menu_applies_the_chosen_palette_on_ok(qapp, tmp_path, monkeypatch):
+    """*Settings > Heatmap...* recolours both heat maps, and only when accepted."""
+    window = MainWindow()
+    exceedance = _load_two_months(window, tmp_path)
+    hstp = window.hstp_view
+
+    assert [action.text() for action in window.menuBar().actions()][-1] == "&Settings"
+    settings = window.menuBar().actions()[4].menu()
+    assert [action.text() for action in settings.actions()] == ["&Heatmap..."]
+    heatmap_action = settings.actions()[0]
+    assert heatmap_action.statusTip()
+    assert DEFAULT_PALETTE.name in heatmap_action.toolTip()
+
+    # Both tabs start on the palette the window holds: the held blue.
+    assert window.heatmap_palette is DEFAULT_PALETTE
+    assert exceedance.heatmap_palette is DEFAULT_PALETTE
+    assert hstp.heatmap_palette is DEFAULT_PALETTE
+    assert _background(exceedance, 4, FIRST_MONTH_COLUMN).name() == HEAT_COLOR.name()
+
+    opened = []
+
+    class _StubDialog:
+        answer = QDialog.DialogCode.Rejected
+
+        def __init__(self, parent=None, palette=None):
+            opened.append((parent, palette))
+
+        def exec(self):
+            return self.answer
+
+        def selected_palette(self):
+            return find_palette("viridis")
+
+        def deleteLater(self):
+            pass
+
+    monkeypatch.setattr("app.views.main_window.HeatmapColorsDialog", _StubDialog)
+
+    # A cancelled dialog changes nothing: the tables keep the palette they had.
+    assert window.show_heatmap_settings() is False
+    assert opened[-1][0] is window  # the dialog sits over the window
+    assert opened[-1][1] is DEFAULT_PALETTE  # and opens on what is used
+    assert window.heatmap_palette is DEFAULT_PALETTE
+    assert _background(exceedance, 4, FIRST_MONTH_COLUMN).name() == HEAT_COLOR.name()
+
+    # *OK* applies it to both tabs, legends included, and says so.
+    _StubDialog.answer = QDialog.DialogCode.Accepted
+    assert window.show_heatmap_settings() is True
+    viridis = find_palette("viridis")
+    assert window.heatmap_palette is viridis
+    assert exceedance.heatmap_palette is viridis
+    assert hstp.heatmap_palette is viridis
+    assert exceedance.heat_scale.heat_palette is viridis
+    assert hstp.heat_scale.heat_palette is viridis
+    peak = _background(exceedance, 4, FIRST_MONTH_COLUMN)
+    assert peak.name() == palette_colour(viridis, 1.0).name()
+    assert peak.alpha() == HEAT_MAXIMUM_ALPHA  # the ramp itself is untouched
+    # The numbers are not rewritten: only their background changed.
+    assert _cell(exceedance, 4, FIRST_MONTH_COLUMN) == "50.00"
+    assert viridis.name in window.statusBar().currentMessage()
+    assert viridis.name in heatmap_action.toolTip()
+    # The next dialog opens on the palette now in use.
+    window.show_heatmap_settings()
+    assert opened[-1][1] is viridis
+    window.close()
+
+
+
 # -- the downtime tab ------------------------------------------------------
 
 
@@ -2560,6 +2708,7 @@ def test_the_simulation_menu_sits_beside_activities(qapp, monkeypatch):
         "&Metocean data",
         "&Activities",
         "&Simulation",
+        "&Settings",
     ]
     simulation = window.menuBar().actions()[3].menu()
     assert [action.text() for action in simulation.actions()] == [

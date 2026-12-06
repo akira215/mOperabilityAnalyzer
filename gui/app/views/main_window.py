@@ -32,6 +32,7 @@ from pathlib import Path
 
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QMainWindow,
     QMessageBox,
@@ -44,6 +45,8 @@ from ..resources import APP_NAME, app_icon
 from .activity_view import ActivityView
 from .downtime_view import DowntimeView
 from .exceedance_view import ExceedanceView
+from .heat import DEFAULT_PALETTE, HeatPalette
+from .heatmap_colors_dialog import HeatmapColorsDialog
 from .hstp_view import HsTpView
 from .import_view import ImportView
 
@@ -62,6 +65,10 @@ class MainWindow(QMainWindow):
         self.hstp_view = HsTpView()
         self.activity_view = ActivityView()
         self.downtime_view = DowntimeView()
+
+        # One heat map palette for the whole window: the two percentage tables
+        # share the ramp, so *Settings > Heatmap...* only has to recolour both.
+        self.heatmap_palette = DEFAULT_PALETTE
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.import_view, "1. Metocean data")
@@ -196,6 +203,38 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.downtime_view)
         return self.downtime_view.run_simulation()
 
+    def show_heatmap_settings(self) -> bool:
+        """*Settings > Heatmap...*: pick the palette both heat maps are drawn with.
+
+        The dialog only reports what the user chose; *OK* is the moment the choice
+        is applied, so a cancelled or closed dialog leaves both tabs exactly as
+        they were and the palette on screen never changes without being asked for.
+        Returns ``True`` when a palette was applied.
+        """
+        dialog = HeatmapColorsDialog(self, self.heatmap_palette)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        if accepted:
+            self.set_heatmap_palette(dialog.selected_palette())
+        dialog.deleteLater()
+        return accepted
+
+    def set_heatmap_palette(self, palette: HeatPalette) -> None:
+        """Draw every heat map of the application with ``palette``.
+
+        The window owns the choice because the two tables live in two independent
+        views: the palette is pushed to each, table and legend alike, so neither
+        tab can keep a ramp the other no longer uses. The numbers are not touched -
+        only the hue of a tinted background changes.
+        """
+        chosen = palette or DEFAULT_PALETTE
+        self.heatmap_palette = chosen
+        self.exceedance_view.set_heatmap_palette(chosen)
+        self.hstp_view.set_heatmap_palette(chosen)
+        action = getattr(self, "heatmap_action", None)
+        if action is not None:  # the menu is built after the views
+            action.setToolTip(f"Currently {chosen.name}.")
+        self.statusBar().showMessage(f"Heatmap palette: {chosen.name}.")
+
     def _on_tab_changed(self, index: int) -> None:
         # Looked up by widget, so inserting a tab cannot silently break the refresh.
         if index == self.tabs.indexOf(self.downtime_view):
@@ -286,6 +325,18 @@ class MainWindow(QMainWindow):
             "the downtime of the selected start."
         )
         self.run_simulation_action.setEnabled(False)  # no record, no plan yet
+
+        # How the application shows what it shows: the heat map palette is the
+        # first setting, and it is window-wide, so its menu closes the bar.
+        settings_menu = self.menuBar().addMenu("&Settings")
+        self.heatmap_action = settings_menu.addAction(
+            "&Heatmap...", self.show_heatmap_settings
+        )
+        self.heatmap_action.setStatusTip(
+            "Choose the type of heat map scale and the palette every heat map of "
+            "the application is drawn with."
+        )
+        self.heatmap_action.setToolTip(f"Currently {self.heatmap_palette.name}.")
 
     def project(self) -> Project:
         """The whole session as one document: the record, the plan and the run.

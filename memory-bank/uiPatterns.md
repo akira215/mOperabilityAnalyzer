@@ -7,10 +7,10 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
 ## Tables and colour
 
 - **The look of a table lives in one module**: `views/range_table.py` (`format_bound()`, the rule width,
-  the step limits, `LeftRuleDelegate`) and `views/heat.py` (blue ramp, alpha `HEAT_GAMMA = 0.5` of the
-  cell over that table's largest share, `HeatTintMixin` mixed in *before* `QAbstractTableModel`). A 0 %
-  cell, an empty month and a non-share column stay plain, so "no data" never looks like a colour;
-  toggling emits one `dataChanged`.
+  the step limits, `LeftRuleDelegate`) and `views/heat.py` (the `HeatPalette` registry, `HEAT_GAMMA = 0.5`
+  alpha of the cell over that table's largest share, `HeatTintMixin` mixed in *before*
+  `QAbstractTableModel`). A 0 % cell, an empty month and a non-share column stay plain, so "no data"
+  never looks like a colour; toggling the tint or the palette emits one `dataChanged`.
 - **The Hs-Tp table is the range table crossed**: only samples carrying **both** values, counted with
   one flat `np.bincount(rows * tp_count + columns)`, margins derived from that matrix; the total column
   moves (`total_column()`); a Tp column publishes bounds and caption roles because `HsTpHeader` paints
@@ -60,6 +60,13 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
 - ***Simulation* holds the run**: *Simulation Settings...* opens `SimulationSettingsDialog` (four fields,
   a cost line refreshed by both spins, a tooltip on every widget *and* its form label) and *Run
   Simulation* sweeps the tab's settings; both switch to the Downtime tab first.
+- ***Settings* holds the look**: `&Settings` closes the menu bar (after `&Simulation`) with
+  *Heatmap...*, which opens `HeatmapColorsDialog` over the window; a Sequential / Diverging combo
+  refills a `QListWidget` whose entries carry a swatch icon (`palette_swatch()` paints the ramp on
+  `Base` with the same alpha ramp) and the palette **key** in `UserRole`. Only `Accepted` is applied
+  (`MainWindow.set_heatmap_palette` -> both views -> model + `HeatScale`), so Cancel changes nothing;
+  the dialog is built per use and `deleteLater()`ed, and the action's tooltip names the palette on
+  screen.
 - **The staleness strip is amber, above the table, and shown only when it has something to say**:
   `DowntimeView._build_stale_banner()` puts a bold title, a detail label (which repeats `STALE_LEAD`
   above the lines) and a hint in one frame beside a *Run Simulation* button - `#fdf3d7` fill,

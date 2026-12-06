@@ -97,7 +97,8 @@ Workflow: import a metocean CSV (tab 1), read its monthly range table and exceed
 graph (tab 2), its joint Hs / Tp table (tab 3), plan the activities (tab 4), then run
 **Simulation > Run Simulation** and read the table of tab 5. The run's controls - the
 simulated years, the timestep, the linked mode and the runs a day - are edited in
-**Simulation > Simulation Settings**, beside the *Activities* menu.
+**Simulation > Simulation Settings**, beside the *Activities* menu. The colours the two
+analysis tabs tint their cells with are chosen once, in **Settings > Heatmap...**.
 
 ### One project file (`.mopr`)
 
@@ -382,13 +383,14 @@ model, so even a file whose current column carries a 10 000 m/s "missing" sentin
 stays responsive.
 
 Under the table, **Colour scale** turns on a **heat map** of the numbers it prints:
-every percentage cell is tinted with the blue of the January curve, the deeper the
-larger its share. The tint is scaled to the **largest share of the table** - the
-strongest cell always reaches the full blue - and it follows the **square root** of
-a percentage, so a cell holding 1 % of the samples in a table peaking at 50 % still
-takes a fifth of the strongest shade instead of disappearing; a cell at **0 %**, a
-month without samples (the `-` one) and a table in which nothing was recorded stay
-**plain**, so "no data" never looks like a colour. Only the percentage cells are
+every percentage cell is tinted with the palette chosen in **Settings > Heatmap...**
+(by default the blue of the January curve), the deeper the larger its share. The tint
+is scaled to the **largest share of the table** - the strongest cell always reaches
+the full colour - and it follows the **square root** of a percentage, so a cell
+holding 1 % of the samples in a table peaking at 50 % still takes a fifth of the
+strongest shade instead of disappearing; a cell at **0 %**, a month without samples
+(the `-` one) and a table in which nothing was recorded stay **plain**, so "no data"
+never looks like a colour. Only the percentage cells are
 tinted: the two bound columns keep their normal background, because a bound is a
 value and not a share. The legend under the check box draws the ramp itself - the
 left end is the background of an empty cell and the right end the largest share on
@@ -448,11 +450,22 @@ has a single header row - and the Total column. The tab follows the preview too,
 deleted row or a re-bound column updates it, and the two typed steps are kept.
 
 The same **Colour scale** sits under this table and tints its grid: each cell takes
-the blue of the deepest share of the **grid** (the row totals are left out of the
-scale - a total is always larger than the cells of its row and would flatten them),
-the two bound columns and the bold **Total** column stay plain, and a combination the
-record never met stays plain too. Clearing the box, or a file without both quantities,
-leaves the plain table and no legend.
+the palette's colour at the depth of its share of the **grid** (the row totals are
+left out of the scale - a total is always larger than the cells of its row and would
+flatten them), the two bound columns and the bold **Total** column stay plain, and a
+combination the record never met stays plain too. Clearing the box, or a file without
+both quantities, leaves the plain table and no legend.
+
+**Settings > Heatmap...** chooses the ramp both tables and both legends are drawn
+with, and only that: the numbers, the peaks and the exports never change. The dialog
+offers two **types** of scale - a **Sequential** one whose strength grows along one
+hue family (seven palettes, Ocean being the original blue) and a **Diverging** one
+that runs from one contrast colour through a neutral middle to another (six
+palettes) - and lists each palette as the gradient it draws, painted on the table's
+own background with the same square-root ramp, so the list shows what the tables will
+look like. The choice is applied on **OK** and reaches every heat map of the
+application at once; **Cancel** leaves the tables exactly as they were. It is a
+session setting: it colours the window, and a `.mopr` project file does not carry it.
 
 
 **Downtime (tab 5)** runs the **linked model** of the thesis (section 6.3) over the whole
@@ -656,8 +669,10 @@ missing frame or a malformed curve is refused by name instead of half-loaded (th
 leaves the project open with an empty table).
 `tests/test_gui_smoke.py` pins the menus as well: the **Simulation** menu sits after
 *Activities*, *Run Simulation* wakes up only when there is both a record and a plan, the
-settings dialog holds the four controls with help on every field and its label, and the
-Downtime tab no longer carries a years / step / linked / *Run* control of its own.
+settings dialog holds the four controls with help on every field and its label, the
+**Settings** menu closes the bar with *Heatmap...* recolouring both tables (and only
+when accepted), and the Downtime tab no longer carries a years / step / linked / *Run*
+control of its own.
 
 ## Notes / limitations
 

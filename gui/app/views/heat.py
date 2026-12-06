@@ -1,4 +1,4 @@
-"""Blue heat map shared by the two percentage tables of the analysis tabs.
+"""Heat map shared by the two percentage tables of the analysis tabs.
 
 Both tables print a few hundred percentages - tab 2 the share of every month
 inside a value range, tab 3 the share of every Hs-Tp pair - and the numbers alone
@@ -7,13 +7,16 @@ samples looks exactly like one holding nothing. Tinting a cell by its value turn
 that comparison into a glance and leaves the ranges a record never reached as
 plain as they were.
 
-The ramp is a single hue (``#1f77b4``, the January blue of the exceedance graph)
-whose opacity grows with the **square root** of the value over the largest value
+The ramp takes its hues from a selectable :class:`HeatPalette` - a *sequential*
+gradient or a *diverging* one, chosen in **Settings > Heatmap...** - while its
+opacity always grows with the **square root** of the value over the largest value
 of the table, up to :data:`HEAT_MAXIMUM_ALPHA`. The square root is what makes a
 real table readable: on a linear ramp a cell of 1 % in a table peaking at 50 %
 would be invisible, while the square root already gives it a fifth of the
-strongest shade. A cell at 0 %, a month without samples and a table without any
-share stay **uncoloured** (``None``), so "no data" never looks like a colour.
+strongest shade. The default palette is the single blue of the exceedance graph
+(``#1f77b4``), so an untouched session looks exactly as it always did. A cell at
+0 %, a month without samples and a table without any share stay **uncoloured**
+(``None``), so "no data" never looks like a colour.
 
 The tint is a *background* brush only: the numbers keep the colour the palette
 gives them, so a value is never printed on a shade that hides it. Only the
@@ -24,6 +27,7 @@ a comment on a bound or on a row total.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
@@ -31,8 +35,8 @@ from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPalette
 from PySide6.QtWidgets import QWidget
 
-#: Hue of the ramp - the January blue of the exceedance graph, so the tables and
-#: the graph speak the same colour language.
+#: Default hue of the ramp - the January blue of the exceedance graph, so the
+#: tables, the graph and the untouched heat map speak the same colour language.
 HEAT_COLOR = QColor("#1f77b4")
 
 #: Opacity of the largest share of a table (0-255). Deep enough that the peak cell
@@ -46,33 +50,157 @@ HEAT_MAXIMUM_ALPHA = 190
 #: Exponent of the ramp: ``0.5`` is the square root explained above.
 HEAT_GAMMA = 0.5
 
+#: Kinds of palette the dialog offers: one hue family growing stronger, or two
+#: contrasting families meeting on a neutral middle.
+SEQUENTIAL = "sequential"
+DIVERGING = "diverging"
 
-def heat_alpha(value: Optional[float], maximum: Optional[float]) -> int:
-    """Opacity ``value`` takes on the ramp, ``0`` when the cell stays uncoloured.
+
+@dataclass(frozen=True)
+class HeatPalette:
+    """A named gradient the heat maps can be drawn with.
+
+    ``stops`` are the colours of the ramp from the lightest / lowest end to the
+    strongest / highest end, written as ``#rrggbb`` strings so a palette can be
+    described in one line and compared by value. A single stop is a flat hue:
+    :data:`DEFAULT_PALETTE` keeps the original blue of the application.
+    """
+
+    key: str
+    name: str
+    kind: str
+    stops: tuple[str, ...]
+
+
+#: Palettes whose strength grows along one hue family.
+SEQUENTIAL_PALETTES: tuple[HeatPalette, ...] = (
+    # The default: the January blue of the exceedance graph, one stop so the
+    # ramp is the flat hue plus the alpha ramp the tests pin down.
+    HeatPalette("ocean", "Ocean (blue)", SEQUENTIAL, ("#1f77b4",)),
+    HeatPalette("sky", "Sky", SEQUENTIAL, ("#c6dbef", "#2171b5")),
+    HeatPalette(
+        "viridis",
+        "Viridis",
+        SEQUENTIAL,
+        ("#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"),
+    ),
+    HeatPalette("grays", "Grays", SEQUENTIAL, ("#d9d9d9", "#000000")),
+    HeatPalette("greens", "Greens", SEQUENTIAL, ("#c7e9c0", "#00441b")),
+    HeatPalette("oranges", "Oranges", SEQUENTIAL, ("#fee6ce", "#a63603")),
+    HeatPalette(
+        "magma",
+        "Magma",
+        SEQUENTIAL,
+        ("#000004", "#51127c", "#b73779", "#fc8961", "#fcfdbf"),
+    ),
+)
+
+#: Palettes that run from one contrast colour through a neutral middle to another.
+DIVERGING_PALETTES: tuple[HeatPalette, ...] = (
+    HeatPalette("rdbu", "Red-Blue", DIVERGING, ("#b2182b", "#f7f7f7", "#2166ac")),
+    HeatPalette(
+        "rdylbu", "Red-Yellow-Blue", DIVERGING, ("#d73027", "#ffffbf", "#4575b4")
+    ),
+    HeatPalette("piyg", "Pink-Green", DIVERGING, ("#c51b7d", "#f7f7f7", "#4d9221")),
+    HeatPalette("brbg", "Brown-Teal", DIVERGING, ("#8c510a", "#f5f5f5", "#01665e")),
+    HeatPalette("puor", "Purple-Orange", DIVERGING, ("#b35806", "#f7f7f7", "#542788")),
+    HeatPalette("coolwarm", "Cool-Warm", DIVERGING, ("#3b4cc0", "#dddddd", "#b40426")),
+)
+
+#: Every palette, in the order the dialog lists them.
+HEAT_PALETTES: tuple[HeatPalette, ...] = SEQUENTIAL_PALETTES + DIVERGING_PALETTES
+
+#: What an untouched session draws with: the blue of the exceedance graph.
+DEFAULT_PALETTE = SEQUENTIAL_PALETTES[0]
+
+
+def palettes_for(kind: str) -> tuple[HeatPalette, ...]:
+    """The palettes of ``kind`` (``SEQUENTIAL`` or ``DIVERGING``)."""
+    return DIVERGING_PALETTES if kind == DIVERGING else SEQUENTIAL_PALETTES
+
+
+def find_palette(key: str) -> Optional[HeatPalette]:
+    """The palette named ``key``, or ``None`` when no palette carries it."""
+    for palette in HEAT_PALETTES:
+        if palette.key == key:
+            return palette
+    return None
+
+
+def palette_colour(palette: Optional[HeatPalette], fraction: float) -> QColor:
+    """Colour of ``palette`` at ``fraction`` of its ramp (``0`` to ``1``).
+
+    ``fraction`` is clamped, so a dirty number can never index outside the stops;
+    the stops are interpolated linearly in RGB, which is all a discrete list of
+    colours needs. A one-stop palette is that colour everywhere - the original
+    single-hue blue is one of them, so the default ramp is unchanged.
+    """
+    chosen = palette or DEFAULT_PALETTE
+    stops = chosen.stops or DEFAULT_PALETTE.stops
+    if len(stops) == 1:
+        return QColor(stops[0])
+    try:
+        position = float(fraction)
+    except (TypeError, ValueError):
+        position = 0.0
+    if not math.isfinite(position):
+        position = 0.0
+    position = min(1.0, max(0.0, position))
+    scaled = position * (len(stops) - 1)
+    index = min(int(scaled), len(stops) - 2)
+    between = scaled - index
+    low, high = QColor(stops[index]), QColor(stops[index + 1])
+    return QColor(
+        round(low.red() + (high.red() - low.red()) * between),
+        round(low.green() + (high.green() - low.green()) * between),
+        round(low.blue() + (high.blue() - low.blue()) * between),
+    )
+
+
+def heat_fraction(value: Optional[float], maximum: Optional[float]) -> Optional[float]:
+    """Position of ``value`` on the ramp, or ``None`` for an uncoloured cell.
 
     ``maximum`` is the largest percentage of the table the cell belongs to, so a
     table whose strongest cell is 8 % is shaded as strongly as one peaking at
     80 %: the ramp describes a table, it does not compare two of them.
     """
     if value is None or maximum is None:
-        return 0
+        return None
     try:
         number = float(value)
         largest = float(maximum)
     except (TypeError, ValueError):  # a non-numeric cell is no share at all
-        return 0
+        return None
     if not math.isfinite(number) or number <= 0 or largest <= 0:
+        return None
+    return min(1.0, number / largest)
+
+
+def heat_alpha(value: Optional[float], maximum: Optional[float]) -> int:
+    """Opacity ``value`` takes on the ramp, ``0`` when the cell stays uncoloured."""
+    fraction = heat_fraction(value, maximum)
+    if fraction is None:
         return 0
-    fraction = min(1.0, number / largest)
     return round(fraction**HEAT_GAMMA * HEAT_MAXIMUM_ALPHA)
 
 
-def heat_colour(value: Optional[float], maximum: Optional[float]) -> Optional[QColor]:
-    """Tint of ``value``, or ``None`` when the cell keeps its normal background."""
-    alpha = heat_alpha(value, maximum)
+def heat_colour(
+    value: Optional[float],
+    maximum: Optional[float],
+    palette: Optional[HeatPalette] = None,
+) -> Optional[QColor]:
+    """Tint of ``value`` in ``palette``, or ``None`` when the cell stays plain.
+
+    The hue comes from the palette and the opacity from the square-root ramp, so
+    another palette recolours the table without changing which cells stand out.
+    """
+    fraction = heat_fraction(value, maximum)
+    if fraction is None:
+        return None
+    alpha = round(fraction**HEAT_GAMMA * HEAT_MAXIMUM_ALPHA)
     if alpha <= 0:
         return None
-    colour = QColor(HEAT_COLOR)
+    colour = palette_colour(palette, fraction)
     colour.setAlpha(alpha)
     return colour
 
@@ -104,10 +232,11 @@ class HeatTintMixin:
     """Colour-scale state shared by the two percentage table models.
 
     Mixed in *before* the ``QAbstractTableModel`` base, so both models answer the
-    view the same way and neither can drift from the other's ramp. The two class
+    view the same way and neither can drift from the other's ramp. The class
     attributes are the defaults a model starts on; the maximum is recomputed by
     each model's ``set_table()``, because only the model knows which arrays of its
-    analysis the ramp describes (tab 3 leaves the row totals out).
+    analysis the ramp describes (tab 3 leaves the row totals out), and the palette
+    is handed in by the window when *Settings > Heatmap...* is accepted.
     """
 
     #: Largest percentage of the table on screen (0.0 while there is none).
@@ -116,10 +245,18 @@ class HeatTintMixin:
     #: Whether the cells take the tint - the view's *Colour scale* check box.
     _heat_enabled: bool = True
 
+    #: Palette the ramp takes its hues from - chosen in *Settings > Heatmap...*.
+    _palette: HeatPalette = DEFAULT_PALETTE
+
     @property
     def heat_maximum(self) -> float:
         """Largest percentage the tint is scaled against."""
         return self._maximum
+
+    @property
+    def heat_palette(self) -> HeatPalette:
+        """Palette the percentage cells are tinted with."""
+        return self._palette
 
     @property
     def heat_enabled(self) -> bool:
@@ -149,7 +286,26 @@ class HeatTintMixin:
         """Tint of a percentage cell - ``None`` keeps the normal background."""
         if not self._heat_enabled:
             return None
-        return heat_colour(value, self._maximum)
+        return heat_colour(value, self._maximum, self._palette)
+
+    def set_heat_palette(self, palette: Optional[HeatPalette]) -> None:
+        """Recolour the table on screen with ``palette``.
+
+        Only the background changes, so the cells are asked to repaint instead of
+        the model being reset - a reset would drop the scroll position and the
+        selection of a long table, as it would for the check box.
+        """
+        chosen = palette or DEFAULT_PALETTE
+        if chosen == self._palette:
+            return
+        self._palette = chosen
+        rows, columns = self.rowCount(), self.columnCount()
+        if rows and columns:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(rows - 1, columns - 1),
+                [Qt.ItemDataRole.BackgroundRole],
+            )
 
 
 class HeatScale(QWidget):
@@ -157,9 +313,10 @@ class HeatScale(QWidget):
 
     The bar is painted on the same ``Base`` colour a cell has, so the untinted end
     is literally the background of an empty cell in either palette, and the numbers
-    are drawn in the palette's text colour underneath. It describes one table (the
-    view hands it the model's ``heat_maximum``), which keeps the legend honest when
-    a step change moves the maximum.
+    are drawn in the palette's text colour underneath. Its colours are the palette
+    the cells use (``set_heat_palette``), so the legend always matches the table. It
+    describes one table (the view hands it the model's ``heat_maximum``), which keeps
+    the legend honest when a step change moves the maximum.
     """
 
     #: Height of the coloured bar; the two labels sit under it.
@@ -168,11 +325,25 @@ class HeatScale(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._maximum = 0.0
+        self._palette = DEFAULT_PALETTE
 
     @property
     def maximum(self) -> float:
         """Largest share the bar currently describes."""
         return self._maximum
+
+    @property
+    def heat_palette(self) -> HeatPalette:
+        """Palette the legend is painted with."""
+        return self._palette
+
+    def set_heat_palette(self, palette: Optional[HeatPalette]) -> None:
+        """Paint the legend with ``palette`` - the colours the cells now take."""
+        chosen = palette or DEFAULT_PALETTE
+        if chosen == self._palette:
+            return
+        self._palette = chosen
+        self.update()
 
     def set_maximum(self, maximum: Optional[float]) -> None:
         """Describe ``maximum`` - the largest percentage of the table on screen.
@@ -210,10 +381,11 @@ class HeatScale(QWidget):
         # alpha grows linearly here, which is what makes the *value* underneath it
         # quadratic (see heat_alpha).
         for offset in range(width):
-            alpha = round(offset / max(width - 1, 1) * HEAT_MAXIMUM_ALPHA)
+            fraction = offset / max(width - 1, 1)
+            alpha = round(fraction * HEAT_MAXIMUM_ALPHA)
             if alpha <= 0:
                 continue
-            colour = QColor(HEAT_COLOR)
+            colour = palette_colour(self._palette, fraction)
             colour.setAlpha(alpha)
             painter.fillRect(QRect(offset, 0, 1, self.BAR_HEIGHT), colour)
         painter.setPen(palette.color(QPalette.ColorRole.Mid))
