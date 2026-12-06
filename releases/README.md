@@ -5,10 +5,19 @@ downloadable artifacts of one version, one subfolder per platform.
 
 | Folder | What is in it |
 | --- | --- |
+| `v0.2.0/README.md` | the download page of the version (platforms, first start, `--selftest`) |
+| `v0.2.0/RELEASE_NOTES.md` | what changed in 0.2.0 - the text of the GitHub release |
+| `v0.2.0/windows/` | `MarineOperability-0.2.0-windows-x64.zip` |
+| `v0.2.0/linux/` | `MarineOperability-0.2.0-linux-x64.tar.gz` |
+| `v0.2.0/macos/` | `MarineOperability-0.2.0-macos-x64.tar.gz` (Intel) and `MarineOperability-0.2.0-macos-arm64.tar.gz` (Apple silicon) |
 | `v0.1.0/windows/` | `MarineOperability-0.1.0-windows-x64.zip` |
 | `v0.1.0/linux/` | `MarineOperability-0.1.0-linux-x64.tar.gz` |
 | `v0.1.0/macos/` | `MarineOperability-0.1.0-macos-x64.tar.gz` (Intel) and `MarineOperability-0.1.0-macos-arm64.tar.gz` (Apple silicon) |
 | `v0.1.0/SHA256SUMS.txt` | the SHA-256 of every archive of that version |
+
+The **0.2.0** archives are produced by CI (`.github/workflows/release.yml`) and attached to
+the GitHub release tagged `v0.2.0`, with the `SHA256SUMS.txt` that run computes; the
+**0.1.0** ones were built on this machine and their checksums are committed beside them.
 
 Every bundle is self-contained: Python, Qt, numpy, pandas and the C++ Markov core
 are inside it, so nothing has to be installed before starting the application.
@@ -41,5 +50,5 @@ powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1   # Windows
 Artifacts are large binaries produced from the sources in this repository, so
 they are regenerated rather than edited - and they are *not* committed (see
 `.gitignore`): `SHA256SUMS.txt` is what identifies them, and
-`git tag v0.1.0 && git push origin v0.1.0` builds all three platforms and
+`git tag v0.2.0 && git push origin v0.2.0` builds all three platforms and
 attaches them to a GitHub release.
