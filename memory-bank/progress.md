@@ -81,15 +81,22 @@
   disk), *GitHub repository* / *Check for updates* via `_open_url`, the status bar naming the address.
 - **Menu-bar glyphs** (`views/icons.py`) - sixteen hand-painted drawings, one per leaf item and none on
   the titles (`MENU_ICONS`), repainted on a palette change, the disabled ones painted at 3:1 contrast.
+- **Remembered state** (`app/preferences.py`) - one per-user `preferences.json` (roaming profile /
+  `Library/Application Support` / `$XDG_CONFIG_HOME`, `MARINE_CONFIG_DIR` overriding it) holding the
+  window's geometry + maximised flag, the heat map palette and one folder per family of file dialogs;
+  `MainWindow` writes it on close and whenever a choice is made, every read/write failure meaning
+  "defaults" rather than an error.
 - **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) - one
   *onedir* bundle per platform (`marine_operability.spec`, `make_release.py`: CMake + Ninja fallback ->
   PyInstaller -> the bundle's own `--selftest` as a gate -> zip / tar.gz -> `SHA256SUMS.txt`), the two
   build scripts and a Linux `install.sh`; CI builds `windows-latest` / `ubuntu-22.04` / `macos-15-intel`
   (Intel-only) and publishes **v0.1.0** idempotently; `--version` / `--selftest` need no Qt.
-- **Tests** (`tests/`) - **439 passed, 0 skipped** (~9 s): the models and their refusals, both analyses,
+- **Tests** (`tests/`) - **475 passed, 0 skipped** (~9 s): the models and their refusals, both analyses,
   the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and **§6.4.4
-  type 1's group** counted by hand, determinism), the daily grids, the project document, the bridge
-  against the real DLL, the gap filler, the tables / exports, the charts, every tab, the menu glyphs.
+  type 1's group** counted by hand, determinism), the daily grids, the project document, the
+  remembered state (paths on three platforms, defaults on any error, geometry / palette / folder round
+  trip), the bridge against the real DLL, the gap filler, the tables / exports, the charts, every tab,
+  the menu glyphs.
 - **Real data** (`testfiles/`): the 1979-2013 P9 3-hourly record (102 144 samples), the reference
   `Monthly_*` / `Roses_*` / `Scatter_*.xlsx`, and the NOAA hindcast (183 444 rows, 148 gaps).
 
@@ -112,7 +119,7 @@
   runs-a-day dialog (`views/sweep_dialog.py`) is gone.
 - **The linked model is the only core** and the five tabs all work: import, exceedance, Hs / Tp,
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
-- `python -m pytest tests -q` -> **439 passed, 0 skipped** (~9 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **475 passed, 0 skipped** (~9 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt` (`windows-x64`

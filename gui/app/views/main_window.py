@@ -44,8 +44,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence
+from PySide6.QtCore import QEvent, QPoint, QRect, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -56,6 +56,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..models.project import FILE_FILTER, FILE_SUFFIX, Project, ProjectFormatError
+from ..preferences import (
+    DEFAULT_WINDOW_SIZE,
+    WindowState,
+    load_preferences,
+    save_preferences,
+    usable_directory,
+)
 from ..resources import (
     APP_NAME,
     LATEST_RELEASE_URL,
@@ -66,7 +73,7 @@ from .about_dialog import AboutDialog
 from .activity_view import ActivityView
 from .downtime_view import DowntimeView
 from .exceedance_view import ExceedanceView
-from .heat import DEFAULT_PALETTE, HeatPalette
+from .heat import DEFAULT_PALETTE, HeatPalette, find_palette
 from .heatmap_colors_dialog import HeatmapColorsDialog
 from .hstp_view import HsTpView
 from .icons import menu_color, menu_disabled_color, menu_icon
@@ -85,14 +92,41 @@ def _open_url(url: str) -> bool:
     return QDesktopServices.openUrl(QUrl(url))
 
 
+def _visible_area(rect: tuple[int, int, int, int]) -> QRect | None:
+    """The screen area that can still show ``rect``, or ``None`` when it is gone.
+
+    A window is remembered by its rectangle, and the screens it was on may have
+    changed by the next run (a monitor unplugged, a laptop opened away from the
+    desk). The *centre* is what is looked up: a window whose centre still falls
+    on an available screen is perfectly usable at the size it had.
+    """
+    x, y, width, height = rect
+    centre = QPoint(x + width // 2, y + height // 2)
+    for screen in QGuiApplication.screens():
+        area = screen.availableGeometry()
+        if area.contains(centre):
+            return area
+    return None
+
+
 class MainWindow(QMainWindow):
+    #: Frame the window has while it is *not* maximised - the rectangle a restart
+    #: restores, noted by ``_restore_window_state`` (``None`` until then).
+    _normal_frame: QRect | None = None
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Marine Operability Analysis")
         # Set explicitly as well as on the application: the window keeps its icon
         # even when MainWindow is embedded in a host that sets none.
         self.setWindowIcon(app_icon())
-        self.resize(1100, 720)
+        # What the window remembers between two runs: its size and place, the
+        # folder each family of file dialogs ended in, and the heat map palette
+        # (``app.preferences``, one small per-user file - no administrator needed).
+        self.preferences = load_preferences()
+        #: True while the remembered *maximised* flag still has to be applied.
+        self._restore_maximized = False
+        self.resize(*DEFAULT_WINDOW_SIZE)
 
         self.import_view = ImportView()
         self.exceedance_view = ExceedanceView()
@@ -102,7 +136,12 @@ class MainWindow(QMainWindow):
 
         # One heat map palette for the whole window: the two percentage tables
         # share the ramp, so *Settings > Heatmap...* only has to recolour both.
-        self.heatmap_palette = DEFAULT_PALETTE
+        # The palette chosen in the previous run is already on the tables when
+        # they appear; nothing was "changed", so no status message says so.
+        restored_palette = find_palette(self.preferences.heatmap_palette)
+        self.heatmap_palette = restored_palette or DEFAULT_PALETTE
+        self.exceedance_view.set_heatmap_palette(self.heatmap_palette)
+        self.hstp_view.set_heatmap_palette(self.heatmap_palette)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.import_view, "1. Metocean data")
@@ -148,6 +187,132 @@ class MainWindow(QMainWindow):
         self._menu_icon_colors: tuple[QColor, QColor] | None = None
         self._build_menus()
         self._refresh_title()
+
+        # Each family of file dialogs opens where the last one of its kind ended
+        # (see _remember_folder), and reports every folder it reaches, so a chosen
+        # folder survives the session without any tab writing a file itself.
+        self.import_view.folderUsed.connect(
+            lambda folder: self._remember_folder("metocean", folder)
+        )
+        self.activity_view.folderUsed.connect(
+            lambda folder: self._remember_folder("sequence", folder)
+        )
+        for view in (self.exceedance_view, self.hstp_view, self.downtime_view):
+            view.folderUsed.connect(
+                lambda folder: self._remember_folder("export", folder)
+            )
+
+        self._seed_view_folders()
+        self._restore_window_state()
+
+    # -- what the window remembers between two runs -------------------------
+
+    def _seed_view_folders(self) -> None:
+        """Hand each tab the folder its dialogs should open in.
+
+        The tabs keep their own idea of "where the last file came from" (a source
+        record, an export), so the remembered folder is only the fallback they
+        start with - and a folder that has since been deleted or unmounted is not
+        offered at all, which leaves Qt's own choice in place.
+        """
+        self.import_view.set_folder(
+            usable_directory(self.preferences.folder("metocean"))
+        )
+        self.activity_view.set_folder(
+            usable_directory(self.preferences.folder("sequence"))
+        )
+        export_dir = usable_directory(self.preferences.folder("export"))
+        for view in (self.exceedance_view, self.hstp_view, self.downtime_view):
+            view.set_export_dir(export_dir)
+
+    def _start_directory(self, kind: str) -> str:
+        """Folder a *open* dialog of ``kind`` starts in (``""``: Qt's own)."""
+        return usable_directory(self.preferences.folder(kind))
+
+    def _start_path(self, kind: str, name: str) -> str:
+        """``name`` in the remembered folder of ``kind``, or ``name`` alone."""
+        folder = self._start_directory(kind)
+        return str(Path(folder) / name) if folder else name
+
+    def _remember_folder(self, kind: str, folder) -> None:
+        """Store the folder a dialog ended in, writing only on a real change."""
+        if self.preferences.set_folder(kind, folder):
+            self._save_preferences()
+
+    def _window_state(self) -> WindowState:
+        """The rectangle a restart should come back to.
+
+        A maximised window is remembered with the frame it had *before* it was
+        maximised, so bringing it back down next time lands where the user left it
+        rather than on the whole screen. That frame is the one the window was
+        restored to (``_normal_frame``) - ``normalGeometry()`` is the fallback for a
+        window this session never restored, and a platform plugin that does not
+        track it simply answers with the maximised rectangle.
+        """
+        area = self.geometry()
+        if self.isMaximized() or self.isFullScreen():
+            area = self._normal_frame or self.normalGeometry()
+        return WindowState(
+            x=area.x(),
+            y=area.y(),
+            width=area.width(),
+            height=area.height(),
+            maximized=self.isMaximized(),
+        )
+
+    def _save_preferences(self) -> bool:
+        """Write what the window remembers; ``False`` if the profile is read-only."""
+        self.preferences.window = self._window_state()
+        return save_preferences(self.preferences)
+
+    def _restore_window_state(self) -> None:
+        """Put the window back where it was when the application last closed.
+
+        A remembered rectangle that no screen can show any more (a monitor
+        unplugged since, a laptop opened away from the desk) is not restored
+        verbatim: the window keeps its size, fitted to the primary screen, and is
+        centred on it - better a window in a new place than one the user cannot
+        reach.
+        """
+        rect = self.preferences.window.rect()
+        self._restore_maximized = self.preferences.window.maximized
+        if rect is None:
+            return
+        self._normal_frame = QRect(*rect)
+        if _visible_area(rect) is not None:
+            self.setGeometry(*rect)
+        else:
+            self._center_on_primary_screen(rect)
+
+    def _center_on_primary_screen(self, rect: tuple[int, int, int, int]) -> None:
+        """Centre a window of the remembered size, fitted to the primary screen."""
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:  # pragma: no cover - a platform without screens
+            return
+        area = screen.availableGeometry()
+        width = min(rect[2], area.width())
+        height = min(rect[3], area.height())
+        self.resize(width, height)
+        centre = area.center()
+        self.move(centre.x() - width // 2, centre.y() - height // 2)
+        self._normal_frame = self.geometry()
+
+    def showEvent(self, event) -> None:
+        """Apply the remembered *maximised* flag the first time the window shows.
+
+        Deferred to the first show because a hidden window has no state to
+        maximise; the flag is consumed so that closing a maximised window and
+        opening it again from the same session behaves like any other window.
+        """
+        super().showEvent(event)
+        if self._restore_maximized:
+            self._restore_maximized = False
+            self.showMaximized()
+
+    def closeEvent(self, event) -> None:
+        """Remember size, place and palette before the window goes away."""
+        self._save_preferences()
+        super().closeEvent(event)
 
     def _on_series_loaded(self, series) -> None:
         if series is None:
@@ -271,6 +436,12 @@ class MainWindow(QMainWindow):
         if action is not None:  # the menu is built after the views
             action.setToolTip(f"Currently {chosen.name}.")
         self.statusBar().showMessage(f"Heatmap palette: {chosen.name}.")
+        # *OK* in the dialog is a decision worth keeping: the next run opens with
+        # the same ramp. Written only when it really changed, so re-applying the
+        # palette on screen does not touch the profile.
+        if self.preferences.heatmap_palette != chosen.key:
+            self.preferences.heatmap_palette = chosen.key
+            self._save_preferences()
 
     def _on_tab_changed(self, index: int) -> None:
         # Looked up by widget, so inserting a tab cannot silently break the refresh.
@@ -556,6 +727,7 @@ class MainWindow(QMainWindow):
         self.project_path = Path(path)
         self._refresh_title()
         self.statusBar().showMessage(f"Opened {self.project_path.name}.")
+        self._remember_folder("project", self.project_path.parent)
         return True
 
     def write_project(self, path: str | Path) -> bool:
@@ -568,6 +740,7 @@ class MainWindow(QMainWindow):
         self.project_path = written
         self._refresh_title()
         self.statusBar().showMessage(f"Saved the project to {written.name}.")
+        self._remember_folder("project", written.parent)
         return True
 
     # -- what the File menu does --------------------------------------------
@@ -590,7 +763,11 @@ class MainWindow(QMainWindow):
         """Ask for a project file and open it; cancelling reads nothing."""
         if not self._confirm_discard("Opening another project"):
             return False
-        start = "" if self.project_path is None else str(self.project_path)
+        start = (
+            str(self.project_path)
+            if self.project_path is not None
+            else self._start_directory("project")
+        )
         path, _ = QFileDialog.getOpenFileName(self, "Open project", start, FILE_FILTER)
         if not path:
             return False
@@ -605,9 +782,9 @@ class MainWindow(QMainWindow):
     def save_project_as(self) -> bool:
         """Ask where to write the project, then write it (adding ``.mopr``)."""
         start = (
-            "project" + FILE_SUFFIX
-            if self.project_path is None
-            else str(self.project_path)
+            str(self.project_path)
+            if self.project_path is not None
+            else self._start_path("project", "project" + FILE_SUFFIX)
         )
         path, _ = QFileDialog.getSaveFileName(self, "Save project", start, FILE_FILTER)
         if not path:

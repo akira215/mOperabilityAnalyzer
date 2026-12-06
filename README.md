@@ -130,6 +130,33 @@ and mailed; `PROJECT_VERSION` is refused by name ("written by a newer version") 
 guessed at. Saving an empty window is allowed: a block the session does not have is
 `null`.
 
+### What the window remembers
+
+The window opens the way it was left, and needs no administrator to do it. One small
+JSON file per user holds what a session leaves behind - the size, place and maximised
+state of the main window, the palette chosen in **Settings > Heatmap...**, and the folder
+each kind of file dialog ended in (metocean data, projects, task plans, exports):
+
+```
+%APPDATA%\marine-operability\preferences.json           Windows (roaming profile)
+~/Library/Application Support/marine-operability/...     macOS
+$XDG_CONFIG_HOME/marine-operability/...                  Linux (else ~/.config)
+```
+
+`MARINE_CONFIG_DIR` names the folder outright (the test suite points it at a temporary
+directory). Nothing is ever written beside the executable or into a system folder, so a
+copy installed under `Program Files` or `/usr` works for the user who runs it.
+
+The document is plain JSON that can be read and diffed (`PREFERENCES_VERSION = 1`), and
+every failure is silent by design: a first run, a hand-edited file, one written by a
+newer version or a profile that cannot be written all mean "start from the defaults" -
+the window keeps working with the state it holds in memory. `gui/app/preferences.py`
+holds the whole format, and nothing else writes it: the tabs announce the folder a dialog
+ended in, the window remembers it and saves on close. A remembered window rectangle is
+restored only while its centre still falls on a screen - a monitor that is gone cannot
+take the window with it; in that case the window keeps its size, fitted to the primary
+screen, and is centred there.
+
 ### Planning activities (tab 4)
 
 The tab holds **one task sequence**. A task carries a name, an execution mode
@@ -681,6 +708,15 @@ record, the same plan (task for task, `to_dict()` against `to_dict()`) and the s
 an empty window writes `null` blocks, and a file with another version, a wrong block type, a
 missing frame or a malformed curve is refused by name instead of half-loaded (the curve case
 leaves the project open with an empty table).
+`tests/test_preferences.py` pins what the window remembers between two runs: the document
+lands in the user's own configuration folder on Windows, macOS and Linux (never beside the
+executable, never needing an administrator), a missing, corrupt or newer file reads as the
+defaults, an unwritable profile is reported instead of raised, and a folder that has since
+gone away is not offered to a dialog. `tests/test_preferences_gui.py` drives the same
+through the window: the geometry comes back (and stays on a screen when its monitor is
+gone), *OK* in **Settings > Heatmap...** survives a restart, and a folder a dialog ended in
+is where that family of dialogs opens next time. The suite points `MARINE_CONFIG_DIR` at a
+temporary directory, so no test touches a developer's own profile.
 `tests/test_gui_smoke.py` pins the menus as well: the **Simulation** menu sits after
 *Activities*, *Run Simulation* wakes up only when there is both a record and a plan, the
 settings dialog holds the four controls with help on every field and its label, the

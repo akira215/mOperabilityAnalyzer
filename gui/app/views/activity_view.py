@@ -95,9 +95,18 @@ class ActivityView(QWidget):
     #: opened - so the window can bring the tab that shows it to the front.
     sequenceOpened = Signal()
 
+    #: Emitted with the folder a plan dialog ended in - where a plan was read from
+    #: or written to - so the window can remember it for the next run
+    #: (``app.preferences``). A cancelled dialog never emits.
+    folderUsed = Signal(object)  # emits a Path
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.sequence = TaskSequence()
+        #: Folder the next plan dialog opens in: the window hands over the one it
+        #: remembers from the last run, and each dialog that ends in a file updates
+        #: it.
+        self._folder: Path | None = None
         self._build()
         self._reload_sequence()
 
@@ -556,7 +565,12 @@ class ActivityView(QWidget):
         self._save_plan()
 
     def _open_plan(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open task plan", "", PLAN_FILTER)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open task plan",
+            str(self._folder) if self._folder else "",
+            PLAN_FILTER,
+        )
         if not path:
             return
         try:
@@ -565,14 +579,18 @@ class ActivityView(QWidget):
             QMessageBox.warning(self, "Cannot open plan", str(exc))
             return
         self.set_sequence(sequence, message=f"Opened {Path(path).name}.")
+        self._remember_folder(path)
         # The plan is on all three views by now, so the loaded file is announced -
         # the window brings this tab forward with it, since a user who opens a
         # sequence from the menu asked to look at one.
         self.sequenceOpened.emit()
 
     def _save_plan(self) -> None:
+        suggested = (
+            str(self._folder / "task-plan.json") if self._folder else "task-plan.json"
+        )
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save task plan", "task-plan.json", PLAN_FILTER
+            self, "Save task plan", suggested, PLAN_FILTER
         )
         if not path:
             return
@@ -581,4 +599,14 @@ class ActivityView(QWidget):
         except OSError as exc:
             QMessageBox.warning(self, "Cannot save plan", str(exc))
             return
+        self._remember_folder(written)
         self._update_state(f"Saved {len(self.sequence)} task(s) to {written.name}.")
+
+    def set_folder(self, folder) -> None:
+        """Open the next plan dialog in ``folder`` (the window's remembered one)."""
+        self._folder = Path(folder) if folder else None
+
+    def _remember_folder(self, path) -> None:
+        """Open the next dialog beside ``path`` and tell the window about it."""
+        self._folder = Path(path).parent
+        self.folderUsed.emit(self._folder)

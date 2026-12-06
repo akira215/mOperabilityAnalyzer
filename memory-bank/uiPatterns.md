@@ -77,6 +77,14 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   from the first second because none of them needs a record, a plan or a run. Naming inside the
   dialogs avoids Qt's own (`name_label`, `version_label`, `author_label`, `summary`, `viewer`,
   `path_label`).
+- **The window comes back as it was left, and every dialog reopens where it ended**: `MainWindow`
+  loads `app/preferences.py` before it builds anything (the palette is on both heat maps from the
+  first paint, with no status message - nothing was changed), `_seed_view_folders()` hands each tab the
+  folder it should fall back to, `_restore_window_state()` puts the frame back only while its centre is
+  on a screen and `showEvent` applies the remembered *maximised* flag once; `closeEvent` writes it all.
+  A tab announces the folder a dialog ended in (`folderUsed`) **after** the file was really read or
+  written, so a cancelled dialog moves nothing, and every announcement is persisted at once - losing a
+  session's last window position is not worth a crash, so a read-only profile is silently ignored.
 - **The staleness strip is amber, above the table, and shown only when it has something to say**:
   `DowntimeView._build_stale_banner()` puts a bold title, a detail label (which repeats `STALE_LEAD`
   above the lines) and a hint in one frame beside a *Run Simulation* button - `#fdf3d7` fill,
