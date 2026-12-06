@@ -114,9 +114,12 @@
 - `python -m pytest tests -q` -> **514 passed, 0 skipped** (~12 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
-- **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt` (`windows-x64`
-  74.1 MB, `linux-x64` 109.2 MB, `macos-x64` 61.5 MB); the CI Linux tarball runs `--selftest` in WSL.
-  The macOS `.app` has never been launched, only built.
+- **v0.2.0 is published** on GitHub (tag `v0.2.0`, CI run 47608848911) with the
+  `windows-x64` (77.8 MB), `linux-x64` (114.6 MB) and `macos-x64` (64.6 MB) archives and
+  `SHA256SUMS.txt`; `macos-arm64` was refused by the runner plan (`optional`, as in 0.1.0).
+  The checksums are committed in `releases/v0.2.0/`. **v0.1.0** remains published beside it
+  (windows 74.1 MB, linux 109.2 MB, macos 61.5 MB); the CI Linux tarball runs `--selftest`
+  in WSL. The macOS `.app` has never been launched, only built.
 - **A session is one `.mopr`**: *Save project* writes the record, the plan and the run together - the
   table's ECDF rows, the monthly analysis's numbers and the daily graph's six curves - and *Open
   project* restores all five tabs (tab 5's monthly frame and *Show graph* included) without

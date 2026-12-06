@@ -1,0 +1,3 @@
+f5a7b24042f0983ddd64b6b9d581d93ba478e5698231c26b8456da9380e440c8  linux/MarineOperability-0.2.0-linux-x64.tar.gz
+bd95c6ece1f975ff10f73a047d16c6fed47b60f2a206017b131c9c1ddf2251a0  macos/MarineOperability-0.2.0-macos-x64.tar.gz
+388c8bfa38d9bd988aed67be2105f8b0be0716223ae672ec01a8c25966ebee0d  windows/MarineOperability-0.2.0-windows-x64.zip

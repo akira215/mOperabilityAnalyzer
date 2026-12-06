@@ -10,14 +10,15 @@ downloadable artifacts of one version, one subfolder per platform.
 | `v0.2.0/windows/` | `MarineOperability-0.2.0-windows-x64.zip` |
 | `v0.2.0/linux/` | `MarineOperability-0.2.0-linux-x64.tar.gz` |
 | `v0.2.0/macos/` | `MarineOperability-0.2.0-macos-x64.tar.gz` (Intel) and `MarineOperability-0.2.0-macos-arm64.tar.gz` (Apple silicon) |
+| `v0.2.0/SHA256SUMS.txt` | the SHA-256 of every archive of that version |
 | `v0.1.0/windows/` | `MarineOperability-0.1.0-windows-x64.zip` |
 | `v0.1.0/linux/` | `MarineOperability-0.1.0-linux-x64.tar.gz` |
 | `v0.1.0/macos/` | `MarineOperability-0.1.0-macos-x64.tar.gz` (Intel) and `MarineOperability-0.1.0-macos-arm64.tar.gz` (Apple silicon) |
 | `v0.1.0/SHA256SUMS.txt` | the SHA-256 of every archive of that version |
 
 The **0.2.0** archives are produced by CI (`.github/workflows/release.yml`) and attached to
-the GitHub release tagged `v0.2.0`, with the `SHA256SUMS.txt` that run computes; the
-**0.1.0** ones were built on this machine and their checksums are committed beside them.
+the GitHub release tagged `v0.2.0`, together with the `SHA256SUMS.txt` that run computes
+(the same list is committed here); the **0.1.0** ones were built on this machine.
 
 Every bundle is self-contained: Python, Qt, numpy, pandas and the C++ Markov core
 are inside it, so nothing has to be installed before starting the application.
