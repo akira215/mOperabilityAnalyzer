@@ -1,11 +1,12 @@
-"""Heat map shared by the two percentage tables of the analysis tabs.
+"""Heat map shared by the tables of the application that print shares.
 
-Both tables print a few hundred percentages - tab 2 the share of every month
-inside a value range, tab 3 the share of every Hs-Tp pair - and the numbers alone
-do not say *where* the record is concentrated: a cell holding a third of the
-samples looks exactly like one holding nothing. Tinting a cell by its value turns
-that comparison into a glance and leaves the ranges a record never reached as
-plain as they were.
+Four of them do - the share of every month inside a value range and the share of
+every Hs-Tp pair on the two analysis tabs, the cumulative probability of the
+downtime table and the three columns of its monthly analysis - and the numbers
+alone do not say *where* the record is concentrated: a cell holding a
+third of the samples looks exactly like one holding nothing. Tinting a cell by its
+value turns that comparison into a glance and leaves the ranges a record never
+reached as plain as they were.
 
 The ramp takes its hues from a selectable :class:`HeatPalette` - a *sequential*
 gradient or a *diverging* one, chosen in **Settings > Heatmap...** - while its
@@ -19,10 +20,17 @@ strongest shade. The default palette is the single blue of the exceedance graph
 (``None``), so "no data" never looks like a colour.
 
 The tint is a *background* brush only: the numbers keep the colour the palette
-gives them, so a value is never printed on a shade that hides it. Only the
-percentage cells are tinted - the two bound columns, and the *Total* column of
-the Hs-Tp table, keep their normal background - so the ramp can never be read as
-a comment on a bound or on a row total.
+gives them, so a value is never printed on a shade that hides it. A cell is
+tinted against the ramp of the quantity it holds, and a value that is not a share
+of its table keeps its normal background - the two bound columns of the
+exceedance table, the *Total* column of the Hs-Tp table and the downtime column of
+the downtime table - so a shade can never be read as a comment on a bound, on a
+row total or on an hour count. A table whose columns hold *different* quantities
+takes one ramp per column instead of one for the whole table: the monthly
+analysis reports hours twice and a share once, and a maximum shared by the three
+would let whichever column happens to hold the larger number flatten the other
+two. Each of those ramps peaks on its own column and carries its own legend,
+labelled with the column and the unit it is written in.
 """
 from __future__ import annotations
 
@@ -206,14 +214,16 @@ def heat_colour(
 
 
 def percentage_maximum(*arrays) -> float:
-    """Largest finite percentage of ``arrays``, rounded to the two decimals shown.
+    """Largest finite value of ``arrays``, rounded to the two decimals shown.
 
+    The name is the percentage it was written for; a column of hours uses it just
+    as well, because all it does is find the value a ramp of one column peaks on.
     The rounding matters: the ramp has to peak on the number the table prints
     (``33.33``) and not on the float behind it (``33.333333``), otherwise the
     deepest cell of a table whose maximum is a repeating fraction would stop one
     step short of :data:`HEAT_MAXIMUM_ALPHA`. A NaN cell (a month without
     samples), a negative dirty value and a ``None`` array never set the maximum;
-    a table without a single share returns ``0.0``, which tints nothing at all.
+    an array without a single number returns ``0.0``, which tints nothing at all.
     """
     largest = 0.0
     for values in arrays:
@@ -309,28 +319,36 @@ class HeatTintMixin:
 
 
 class HeatScale(QWidget):
-    """Legend of the heat map: the ramp from 0 % to the largest share on screen.
+    """Legend of one ramp: from 0 to the largest value of the column it describes.
 
     The bar is painted on the same ``Base`` colour a cell has, so the untinted end
     is literally the background of an empty cell in either palette, and the numbers
     are drawn in the palette's text colour underneath. Its colours are the palette
     the cells use (``set_heat_palette``), so the legend always matches the table. It
-    describes one table (the view hands it the model's ``heat_maximum``), which keeps
-    the legend honest when a step change moves the maximum.
+    describes one table - or one column of a table whose columns hold different
+    quantities - which keeps the legend honest when a step change moves the maximum;
+    ``unit`` is what the right-hand label is written in (``%`` unless told
+    otherwise), so a legend of hours never claims to end on a percentage.
     """
 
     #: Height of the coloured bar; the two labels sit under it.
     BAR_HEIGHT = 10
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, unit: str = "%") -> None:
         super().__init__(parent)
         self._maximum = 0.0
         self._palette = DEFAULT_PALETTE
+        self._unit = "%" if unit is None else str(unit)
 
     @property
     def maximum(self) -> float:
-        """Largest share the bar currently describes."""
+        """Largest value of the column the bar currently describes."""
         return self._maximum
+
+    @property
+    def unit(self) -> str:
+        """Unit the right-hand label is written in (``%`` for a share of a table)."""
+        return self._unit
 
     @property
     def heat_palette(self) -> HeatPalette:
@@ -346,10 +364,10 @@ class HeatScale(QWidget):
         self.update()
 
     def set_maximum(self, maximum: Optional[float]) -> None:
-        """Describe ``maximum`` - the largest percentage of the table on screen.
+        """Describe ``maximum`` - the largest value of the column on screen.
 
         A missing, non-numeric, negative or non-finite value leaves an empty ramp
-        (``0.0``), so a bad number never paints an ``inf %`` label.
+        (``0.0``), so a bad number never paints an ``inf h`` label.
         """
         try:
             largest = float(maximum)
@@ -402,6 +420,15 @@ class HeatScale(QWidget):
         painter.drawText(
             labels,
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-            f"{self._maximum:.2f} %",
+            self._maximum_label(),
         )
         painter.end()
+
+    def _maximum_label(self) -> str:
+        """The right-hand end of the ramp, in the unit of its column.
+
+        ``12.40 h`` beside ``0`` for a column of hours, ``100.00 %`` for a share of
+        a table - the unit is the column's own, never the ramp's.
+        """
+        label = f"{self._maximum:.2f}"
+        return f"{label} {self._unit}" if self._unit else label

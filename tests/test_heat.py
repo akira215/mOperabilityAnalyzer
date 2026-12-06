@@ -149,7 +149,27 @@ def test_the_legend_draws_the_ramp_it_describes(qapp):
     qapp.processEvents()
 
 
-def test_both_kinds_offer_at_least_five_palettes():
+def test_the_legend_is_written_in_the_unit_of_its_column(qapp):
+    """A ramp of hours ends on hours; only a share of a table ends on a percentage."""
+    share = HeatScale()
+    assert share.unit == "%"
+    share.set_maximum(100.0)
+    assert share._maximum_label() == "100.00 %"
+    # A widget asked for no unit at all keeps the one of a share of a table.
+    assert HeatScale(unit=None).unit == "%"
+
+    hours = HeatScale(unit="h")
+    assert hours.unit == "h"
+    hours.set_maximum(12.3)
+    assert hours._maximum_label() == "12.30 h"
+    hours.set_maximum(0)
+    assert hours._maximum_label() == "0.00 h"
+    # The unit is the column's, so a column of plain numbers can ask for none.
+    assert HeatScale(unit="")._maximum_label() == "0.00"
+    qapp.processEvents()
+
+
+
     """Every palette is well formed, and the two kinds can be told apart."""
     assert len(SEQUENTIAL_PALETTES) >= 5
     assert len(DIVERGING_PALETTES) >= 5

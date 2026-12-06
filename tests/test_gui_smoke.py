@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QGroupBox,
+    QHBoxLayout,
     QHeaderView,
     QMessageBox,
     QPushButton,
@@ -30,6 +31,7 @@ from app.analysis import daily
 from app.analysis.exceedance import monthly_exceedance
 from app.analysis.linked import (
     DEFAULT_POINTS_PER_MONTH,
+    DOWNTIME_HEADERS,
     MAX_POINTS_PER_MONTH,
     MIN_POINTS_PER_MONTH,
     MONTHLY_HEADERS,
@@ -61,6 +63,12 @@ from app.views.about_dialog import (
 )
 from app.views.activity_dialog import ActivityDialog
 from app.views.csv_layout_dialog import CsvLayoutDialog
+from app.views.downtime_view import (
+    DOWNTIME_HEADER_LABELS,
+    MONTHLY_HEADER_LABELS,
+    MONTHLY_HEAT_COLUMNS,
+    MONTHLY_HEAT_UNITS,
+)
 from app.views.exceedance_chart import (
     MONTH_COLORS,
     MONTH_LINE_WIDTH,
@@ -91,6 +99,7 @@ from app.views.heat import (
     HEAT_MAXIMUM_ALPHA,
     SEQUENTIAL,
     find_palette,
+    heat_alpha,
     palette_colour,
 )
 from app.views.heatmap_colors_dialog import (
@@ -130,7 +139,7 @@ def test_main_window_builds(qapp):
     assert window.tabs.indexOf(window.hstp_view) == 2
     assert window.tabs.indexOf(window.activity_view) == 3
     assert window.tabs.indexOf(window.downtime_view) == 4
-    assert window.tabs.tabText(4) == "5. Downtime (sequence)"
+    assert window.tabs.tabText(4) == "5. Downtime analysis"
     window.close()
 
 
@@ -2589,15 +2598,28 @@ def test_downtime_tab_starts_empty(qapp):
     assert view.series is None
     assert view.table.rowCount() == 0
     assert view.table.columnCount() == 4
-    assert view.table.horizontalHeaderItem(0).text() == "Downtime (h)"
-    # The monthly analysis: twelve months of three points each by default.
-    assert [box.title() for box in view.findChildren(QGroupBox)] == ["Monthly Analysis"]
+    # The headers are two lines, which is what keeps a column narrow enough for the
+    # monthly analysis to stand beside it; the exports keep the one-line names.
+    assert view.table.horizontalHeaderItem(0).text() == "Downtime\n(h)"
+    # The tab is two frames side by side: the run's statistics, then the monthly
+    # analysis - each with the controls and the words of the numbers it shows.
+    assert [box.title() for box in view.findChildren(QGroupBox)] == [
+        "Statistical Analysis",
+        "Monthly Analysis",
+    ]
     assert view.monthly_table.rowCount() == 12 * DEFAULT_POINTS_PER_MONTH
     assert view.monthly_table.columnCount() == 4
     assert [
         view.monthly_table.horizontalHeaderItem(column).text()
         for column in range(view.monthly_table.columnCount())
-    ] == list(MONTHLY_HEADERS)
+    ] == list(MONTHLY_HEADER_LABELS)
+    # Both wrapped spellings *are* the exported names, broken over two lines.
+    assert [label.replace("\n", " ") for label in DOWNTIME_HEADER_LABELS] == list(
+        DOWNTIME_HEADERS
+    )
+    assert [label.replace("\n", " ") for label in MONTHLY_HEADER_LABELS] == list(
+        MONTHLY_HEADERS
+    )
     # With nothing run it still names the points it would report, and only them.
     assert view.monthly_table.item(0, 0).text() == "1 January"
     assert view.monthly_table.item(1, 0).text() == "11 January"
@@ -2621,7 +2643,60 @@ def test_downtime_tab_starts_empty(qapp):
     assert view.hour_combo.isEnabled() is False
     assert view.start_label() == "no start date"
     assert "cumulative probability" in view.summary_label.text()
+    # Neither colour scale has a table to describe before a run.
+    assert view.heat_check.text() == "Colour scale"
+    assert view.heat_check.isEnabled() is False
+    assert view.heat_scale.isHidden() is True
+    assert view.heat_scale.maximum == 0.0
+    assert view.monthly_heat_check.text() == "Colour scale"
+    assert view.monthly_heat_check.isEnabled() is False
+    # One legend per column of the monthly analysis, all of them waiting for a run.
+    assert sorted(view.monthly_heat_scales) == list(MONTHLY_HEAT_COLUMNS)
+    assert all(scale.isHidden() for scale in view.monthly_heat_scales.values())
     window.close()
+
+def test_downtime_tab_is_two_frames_side_by_side(qapp):
+    """*Statistical Analysis* and *Monthly Analysis*, each with its own material."""
+    window = MainWindow()
+    view = window.downtime_view
+    statistics, monthly = view.findChildren(QGroupBox)
+
+    # The run's controls, its table and its summary are all in the left frame.
+    assert view.table.parent() is statistics
+    assert view.summary_label.parent() is statistics
+    assert view.export_button.parent() is statistics
+    assert view._stale_banner.parent() is statistics
+    # The monthly pickers, its table and the log of the run in the right one: the
+    # text under the monthly analysis belongs to the analysis it explains.
+    assert view.monthly_table.parent() is monthly
+    assert view.log.parent() is monthly
+    assert view.monthly_export_button.parent() is monthly
+    assert view.op_combo.parent() is monthly
+    # Each table keeps its own *Colour scale* and legend right under it: the two
+    # ramps describe two different tables, so they are never shared.
+    assert view.heat_check.parent() is statistics
+    assert view.heat_scale.parent() is statistics
+    assert view.monthly_heat_check.parent() is monthly
+    # The monthly frame carries one legend per column, all inside that frame.
+    assert all(scale.parent() is monthly for scale in view.monthly_heat_scales.values())
+
+    # Beside each other in one row, not stacked on top of each other.
+    row = view.layout()
+    assert isinstance(row, QHBoxLayout)
+    assert [row.itemAt(index).widget() for index in range(row.count())] == [
+        statistics,
+        monthly,
+    ]
+
+    # The two-line header is what makes that fit: it is narrower than the one-line
+    # name the export writes, and it is tall enough to hold both lines.
+    header = view.table.horizontalHeader()
+    one_line = view.table.fontMetrics().horizontalAdvance(DOWNTIME_HEADERS[1])
+    assert header.sectionSizeHint(1) < one_line
+    assert header.sizeHint().height() > view.table.fontMetrics().height()
+    window.close()
+
+
 
 
 def test_downtime_tab_lists_the_operations_of_the_sequence(qapp):
@@ -2792,6 +2867,183 @@ def test_downtime_tab_runs_the_sequence(qapp, monkeypatch):
     view.curve_combo.setCurrentIndex(1)  # project duration
     assert view.table.item(0, 0).text() == "0.0"
     assert view.table.item(0, 1).text() == "0.00"
+    window.close()
+
+
+def _item_background(table, row, column):
+    """Tint a widget-table cell carries, ``None`` for a cell left plain."""
+    item = table.item(row, column)
+    if item is None or item.background().style() == Qt.BrushStyle.NoBrush:
+        return None
+    return item.background().color()
+
+
+@needs_core
+def test_the_downtime_table_shades_its_percentage_columns(qapp):
+    """A share of the starts takes the tint; a 0 % row and the hours stay plain."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    view.settings.years = 50
+    view._sweep(1)
+    table = view._table
+    assert view.heat_check.isEnabled() is True
+    assert view.heat_check.isChecked() is True  # on by default
+    assert view.heat_scale.isHidden() is False
+    # The ramp peaks on the largest percentage the table prints - the 100 % of
+    # its last row - so a short and a long table are shaded alike.
+    peak = round(float(np.max(table.upper)) * 100.0, 2)
+    assert peak == 100.0
+    assert view.heat_scale.maximum == peak
+
+    # The first row is reached by none of the starts: a plain cell, not a shade.
+    assert view.table.item(0, 1).text() == "0.00"
+    assert _item_background(view.table, 0, 1) is None
+    # The last row holds every sample, so its share takes the deepest tint of the
+    # ramp, and its two bounds take the tint their own share of the table earns.
+    last = view.table.rowCount() - 1
+    assert _item_background(view.table, last, 1).alpha() == HEAT_MAXIMUM_ALPHA
+    for column, values in enumerate(
+        (table.probability, table.lower, table.upper), start=1
+    ):
+        shaded = _item_background(view.table, last, column)
+        assert shaded.name() == HEAT_COLOR.name()
+        assert shaded.alpha() == heat_alpha(float(values[last]) * 100.0, peak)
+    # The downtime column is a number of hours, so the ramp never comments on it.
+    assert _item_background(view.table, last, 0) is None
+
+    # A band that is neither 0 % nor the peak takes a share of the tint only: the
+    # ramp is the square root, so a cell of 72.84 % in a table peaking at 100 %
+    # is a deeper shade than its share of the peak would give it.
+    band = _item_background(view.table, last, 2)
+    assert band.alpha() == heat_alpha(float(table.lower[last]) * 100.0, peak)
+    assert 0 < band.alpha() < HEAT_MAXIMUM_ALPHA
+
+    # The switch repaints a background and never rewrites a number.
+    view.heat_check.setChecked(False)
+    assert _item_background(view.table, last, 1) is None
+    assert view.heat_scale.isHidden() is True
+    assert view.table.item(last, 1).text() == "100.00"
+    view.heat_check.setChecked(True)
+    assert _item_background(view.table, last, 1).alpha() == HEAT_MAXIMUM_ALPHA
+
+    # *Settings > Heatmap...* recolours the cells and the legend of the tab.
+    viridis = find_palette("viridis")
+    window.set_heatmap_palette(viridis)
+    assert view.heatmap_palette is viridis
+    assert view.heat_scale.heat_palette is viridis
+    # Every ramp of the monthly frame follows the same one choice.
+    assert all(
+        scale.heat_palette is viridis for scale in view.monthly_heat_scales.values()
+    )
+    recoloured = _item_background(view.table, last, 1)
+    assert recoloured.name() == palette_colour(viridis, 1.0).name()
+    assert recoloured.alpha() == HEAT_MAXIMUM_ALPHA  # the ramp itself is untouched
+    window.set_heatmap_palette(DEFAULT_PALETTE)
+    assert _item_background(view.table, last, 1).name() == HEAT_COLOR.name()
+    window.close()
+
+
+@needs_core
+def test_the_monthly_analysis_shades_each_column_against_its_own_ramp(qapp):
+    """Three columns of three different quantities: three ramps, never one."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+
+    view.settings.years = 50
+    view._sweep(1)
+    assert view.monthly_heat_check.isEnabled() is True
+    assert view.monthly_heat_check.isChecked() is True  # on by default
+    grid = view._monthly_grid
+    # Each column has a legend of its own, named after it and written in its unit,
+    # and that legend peaks on that column's largest value.
+    for column, unit in zip(MONTHLY_HEAT_COLUMNS, MONTHLY_HEAT_UNITS):
+        values = np.asarray(grid[MONTHLY_HEADERS[column]], dtype=float).ravel()
+        title = view.monthly_heat_titles[column]
+        scale = view.monthly_heat_scales[column]
+        assert title.text() == MONTHLY_HEADERS[column]
+        assert title.isHidden() is False
+        assert scale.isHidden() is False
+        assert scale.unit == unit
+        assert scale.maximum == round(float(np.nanmax(values)), 2)
+    # Three ramps are only worth having if they peak somewhere else: the hours and
+    # the share of the year cannot share one maximum.
+    peaks = {
+        view.monthly_heat_scales[column].maximum for column in MONTHLY_HEAT_COLUMNS
+    }
+    assert len(peaks) > 1
+    assert view.monthly_heat_scales[3].maximum == 100.0  # January is workable
+
+    # Every cell of every column takes the shade its own column earns - the ramp
+    # of the column beside it is never read into it.
+    for column in MONTHLY_HEAT_COLUMNS:
+        values = np.asarray(grid[MONTHLY_HEADERS[column]], dtype=float).ravel()
+        peak = view.monthly_heat_scales[column].maximum
+        for row, value in enumerate(values):
+            shade = _item_background(view.monthly_table, row, column)
+            expected = heat_alpha(float(value), peak)
+            assert (shade is None) is (expected == 0)
+            if shade is not None:
+                assert shade.alpha() == expected
+        # The deepest shade of the column belongs to the row that holds its peak.
+        assert _item_background(
+            view.monthly_table, int(np.nanargmax(values)), column
+        ).alpha() == HEAT_MAXIMUM_ALPHA
+    # The dates are not a number of the table, so the ramp never comments on them.
+    assert all(
+        _item_background(view.monthly_table, row, 0) is None
+        for row in range(view.monthly_table.rowCount())
+    )
+    # February blows 25 m/s: a 0 h point of downtime stays plain as well, because a
+    # shade is a share of a column and never a substitute for the number.
+    zeroed = np.asarray(grid[MONTHLY_HEADERS[3]], dtype=float).ravel() == 0.0
+    assert zeroed.any()
+    first_zero = int(np.flatnonzero(zeroed)[0])
+    assert _item_background(view.monthly_table, first_zero, 3) is None
+
+    # The switch repaints backgrounds only, and the three legends go with it.
+    view.monthly_heat_check.setChecked(False)
+    assert all(
+        _item_background(view.monthly_table, 0, column) is None
+        for column in MONTHLY_HEAT_COLUMNS
+    )
+    assert view.monthly_table.item(0, 3).text() == "100.00"
+    assert all(
+        scale.isHidden() and title.isHidden()
+        for scale, title in zip(
+            view.monthly_heat_scales.values(), view.monthly_heat_titles.values()
+        )
+    )
+    view.monthly_heat_check.setChecked(True)
+    assert _item_background(view.monthly_table, 0, 3).alpha() == HEAT_MAXIMUM_ALPHA
+    assert all(
+        not scale.isHidden() for scale in view.monthly_heat_scales.values()
+    )
+
+    # *Settings > Heatmap...* recolours the three ramps and the statistics legend,
+    # and the monthly table keeps its own peaks while it does.
+    viridis = find_palette("viridis")
+    window.set_heatmap_palette(viridis)
+    for column in MONTHLY_HEAT_COLUMNS:
+        values = np.asarray(grid[MONTHLY_HEADERS[column]], dtype=float).ravel()
+        shade = _item_background(view.monthly_table, int(np.nanargmax(values)), column)
+        assert shade.name() == palette_colour(viridis, 1.0).name()
+    assert view.heat_scale.isHidden() is False
+    window.set_heatmap_palette(DEFAULT_PALETTE)
+    assert _item_background(view.monthly_table, 0, 3).name() == HEAT_COLOR.name()
+
+    # Without a run there is nothing to shade and nothing to describe: the plan
+    # going away empties both frames and their four legends with them.
+    view._reset_run()
+    assert view.heat_check.isEnabled() is False
+    assert view.heat_scale.isHidden() is True
+    assert view.monthly_heat_check.isEnabled() is False
+    assert all(scale.isHidden() for scale in view.monthly_heat_scales.values())
+    assert all(scale.maximum == 0.0 for scale in view.monthly_heat_scales.values())
     window.close()
 
 
@@ -3022,7 +3274,12 @@ def test_the_downtime_tab_no_longer_carries_the_run_controls(qapp):
     assert not hasattr(view, "linked_check")
     assert not hasattr(view, "run_btn")
     assert "Run" not in [button.text() for button in view.findChildren(QPushButton)]
-    assert not view.findChildren(QCheckBox)
+    # The only check boxes left are the two *Colour scale* switches of the two
+    # tables: neither of them is a run control.
+    assert [check.text() for check in view.findChildren(QCheckBox)] == [
+        "Colour scale",
+        "Colour scale",
+    ]
     assert not view.findChildren(QSpinBox)
     # The hint says where the run lives now.
     assert "Simulation > Run Simulation" in view.summary_label.text()

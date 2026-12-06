@@ -40,7 +40,7 @@ The menu bar's glyphs, asked for by name through :func:`menu_icon` and listed in
 * ``save-sequence`` - those bars above an arrow dropping into a tray: the plan written.
 * ``settings`` - two sliders, each with its knob: the run's own numbers.
 * ``run`` - a play triangle: the sweep.
-* ``heatmap`` - a baseline with three rising bars: the ramp both heat maps are drawn in.
+* ``heatmap`` - a baseline with three rising bars: the ramp every heat map is drawn in.
 * ``about`` - a ring around an ``i``.
 * ``licence`` - an open book.
 * ``repository`` - a page with an arrow leaving it: this project, over there.
@@ -562,7 +562,7 @@ def _draw_run(painter: QPainter, _color: QColor) -> None:
 
 
 def _draw_heatmap(painter: QPainter, color: QColor) -> None:
-    """A baseline with three rising bars: the ramp both heat maps are drawn in.
+    """A baseline with three rising bars: the ramp every heat map is drawn in.
 
     The bars stop a little above the baseline so that their round feet end inside it:
     a cap poking out below reads as a nick in the line rather than as a bar standing

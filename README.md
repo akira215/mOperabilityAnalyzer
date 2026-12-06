@@ -99,8 +99,8 @@ Workflow: import a metocean CSV (tab 1), read its monthly range table and exceed
 graph (tab 2), its joint Hs / Tp table (tab 3), plan the activities (tab 4), then run
 **Simulation > Run Simulation** and read the table of tab 5. The run's controls - the
 simulated years, the timestep, the linked mode and the runs a day - are edited in
-**Simulation > Simulation Settings**, beside the *Activities* menu. The colours the two
-analysis tabs tint their cells with are chosen once, in **Settings > Heatmap...**, and
+**Simulation > Simulation Settings**, beside the *Activities* menu. The colours the tabs
+tint their cells with are chosen once, in **Settings > Heatmap...**, and
 the menu after it is about the application itself: **Help > About** names the author and
 the version this copy runs, with a short account of what it does, **Help > Licence** shows
 the `LICENSE` file the program ships with, and **Help > GitHub repository** /
@@ -498,8 +498,8 @@ flatten them), the two bound columns and the bold **Total** column stay plain, a
 combination the record never met stays plain too. Clearing the box, or a file without
 both quantities, leaves the plain table and no legend.
 
-**Settings > Heatmap...** chooses the ramp both tables and both legends are drawn
-with, and only that: the numbers, the peaks and the exports never change. The dialog
+**Settings > Heatmap...** chooses the ramp every table and every legend of the application
+is drawn with, and only that: the numbers, the peaks and the exports never change. The dialog
 offers two **types** of scale - a **Sequential** one whose strength grows along one
 hue family (seven palettes, Ocean being the original blue) and a **Diverging** one
 that runs from one contrast colour through a neutral middle to another (six
@@ -538,14 +538,40 @@ total downtime of the sequence (the default), the project duration, or the downt
 single task. The table lists the downtime against
 its **cumulative probability**, with the **95 % Dvoretzky-Kiefer-Wolfowitz band** of
 equation 4.3 on either side; the rows where P50, P80 and P90 are reached are in bold,
-and the lines under the table state them with the ends of their band. Below it, the
-**Monthly Analysis** reports the same run at a finer grain: every month is cut into as many
-equal parts as *points per month* says (1 to 20, three by default), the first day of each
-part stands for it, and each row carries that day's **downtime**, **window waiting time** and
-**workability** at the chosen percentile - the model's answer for the first, the hindcast's
-own for the two others - for the whole project or for one operation. And the log states the
-model all of it came from: every operation with its duration, its predecessor and the
-influence periods of that pair.
+and the lines under the table state them with the ends of their band. Beside it stands the
+second frame, the **Monthly Analysis**, which reads the same run at a finer grain: every
+month is cut into as many equal parts as *points per month* says (1 to 20, three by
+default), the first day of each part stands for it, and each row carries that day's
+**downtime**, **window waiting time** and **workability** at the chosen percentile - the
+model's answer for the first, the hindcast's own for the two others - for the whole project
+or for one operation. The two frames are named for what they hold: **Statistical Analysis**
+keeps the run, its table and the lines under it, **Monthly Analysis** its own pickers, its
+table and the log of the run, which states the model all of it came from - every operation
+with its duration, its predecessor and the influence periods of that pair. Both tables wrap
+their column headings over two lines (*Downtime* over *(h)*, *Cumulative* over *probability*),
+which keeps a column narrow enough for the two frames to share the width of the window; the
+CSV files keep the one-line names.
+
+Under each of the two tables a **Colour scale** check box turns on a **heat map** of the
+numbers that table prints, drawn with the palette of **Settings > Heatmap...**. In
+**Statistical Analysis** the cumulative probability and the two edges of its band are
+tinted and the three of them are scaled to the **largest share of that table**, so the
+deepest colour belongs to the row that reaches it, while the downtime column keeps its
+normal background, because an hour count is a value and not a share of the table. In
+**Monthly Analysis** **every column carries a heat map of its own**: the downtime, the
+window waiting time and the workability share no unit, so each is scaled to its own
+largest value instead of to one maximum over the table - a maximum shared by the three
+would let whichever column happens to hold the larger number decide the shade of the
+others, and 30 hours would read paler than 30 %. Each of those ramps has its own legend
+under the check box, labelled with the column it describes and written in that column's
+unit (`h`, `h`, `%`), so no shade can be misread across columns; each ramp peaks on its
+own column in the same way the two frames peak on their own table. Every legend runs
+from the background of an empty cell on the left to the largest value on screen on the
+right, and its tint follows the **square root** of the value, like the two analysis
+tabs. A 0 cell (an unworkable point, a start no year needed), a point no year answered
+and a frame without numbers stay plain, and clearing a box gives the plain table back
+without touching the numbers, the exports, the pickers or an open graph; another scope,
+percentile or curve re-scales the ramps to the table they now show.
 
 The table is **not thrown away when an input moves**: it belongs to the settings, the record
 and the plan it was computed with, so editing a task, importing another file or changing a
@@ -599,7 +625,7 @@ day's and hour's run of the sweep and redraws both; a row of **check boxes** nam
 next to a swatch of its colour and hides it alone, and a run the model refuses closes the
 window rather than leave a picture of numbers that are gone.
 
-The **Monthly Analysis** below the table carries a pair of buttons of its own, and both need a
+The **Monthly Analysis** frame carries a pair of buttons of its own, and both need a
 run rather than a table. Its two pickers say what the rows measure - the **Scope**, the whole
 project (the default) or one operation, and the **Percentile**, P25 to P90 with P50 the
 default - and both are lookups into the run in memory: no simulation, a new column at once.
@@ -736,7 +762,7 @@ temporary directory, so no test touches a developer's own profile.
 *Activities*, *Run Simulation* wakes up only when there is both a record and a plan, the
 settings dialog holds the four controls with help on every field and its label, the
 **Settings** menu precedes the **Help** menu that closes the bar, *Heatmap...* recolours
-both tables (and only when accepted), the Downtime tab no longer carries a years / step /
+every heat map (and only when accepted), the Downtime tab no longer carries a years / step /
 linked / *Run* control of its own, and **Help** is always live: *About* names the author and the
 version with a summary of at most 150 lines, *Licence* shows the `LICENSE` file character for
 character without naming the folder it came from (and says where it looked when the file is

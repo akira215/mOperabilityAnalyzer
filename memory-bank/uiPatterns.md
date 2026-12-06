@@ -61,17 +61,38 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   the four of the run plus *points per month* - a cost line refreshed by every spin, a tooltip on every
   widget *and* its form label) and *Run Simulation* sweeps the tab's settings; both switch to the
   Downtime tab first.
-- **A tab's own pickers sit in its group box, above the table they fill**: the Downtime tab's *Monthly
-  Analysis* frame carries *Scope* (whole project first, then one operation), *Percentile* (P25 - P90,
-  P50 default), *Export table as...* and *Show graph* in one row, and neither picker simulates anything:
-  `op_combo.currentIndexChanged` / `percentile_combo.currentIndexChanged` both land on `_fill_monthly`,
-  which re-reads `monthly_values()`. The rows are rebuilt to `12 * points per month` even with nothing
-  run, so the table always says which points it would report.
+- **A tab's own pickers sit in its group box, above the table they fill**: the Downtime tab is two
+  frames side by side - *Statistical Analysis* (start date / hour / curve on the first row, *Export
+  table as...* and *Show graph* on the second, then the table and the lines under it) and *Monthly
+  Analysis* (*Scope* - whole project first, then one operation - with *Percentile* P25 - P90, P50
+  default, its own two buttons, its table, and the log of the run below it). Both control rows are
+  **two rows deep** because the two frames share the tab's width; one row of pickers *and* buttons
+  measured ~1800 px. Neither picker simulates anything: `op_combo.currentIndexChanged` /
+  `percentile_combo.currentIndexChanged` both land on `_fill_monthly`, which re-reads
+  `monthly_values()`. The rows are rebuilt to `12 * points per month` even with nothing run, so the
+  table always says which points it would report.
+- **A narrow table wraps its headings over two lines**: `views/downtime_view.py` keeps
+  `DOWNTIME_HEADER_LABELS` / `MONTHLY_HEADER_LABELS` beside the other display constants - the
+  `analysis/linked.py` tuples broken at a word boundary (`"Downtime\n(h)"`) - because Qt wraps a
+  `setHorizontalHeaderLabels` entry on `\n` and grows the header itself (268 -> 136 px a section,
+  16 -> 30 px tall). The one-line names stay authoritative for the CSV exports, the chart legends and
+  the `.mopr` block, and a test pins each pair together (`label.replace("\n", " ") == header`).
+- **A colour scale sits under the table it describes, in a row of its own**: `_build_heat_row()` pairs a
+  *Colour scale* `QCheckBox` with a `HeatScale` legend under each of tab 5's two tables; the box is checked
+  but disabled (legend hidden) until that table has numbers, and it tints **only the share columns** -
+  `PERCENT_COLUMNS = (1, 2, 3)` of the statistics table. **A table of different quantities takes one ramp
+  per column**: `MONTHLY_HEAT_COLUMNS` / `MONTHLY_HEAT_UNITS` give the monthly frame three `HeatScale`s
+  (`monthly_heat_scales` / `monthly_heat_titles`, each caption the column header), each scaled to its own
+  `percentage_maximum` from `_monthly_grid` - one maximum over hours and a share of the year would let the
+  larger column flatten the others. `HeatScale(unit="h")` prints `12.40 h` instead of a percentage.
+  `_paint_statistics_heat()` / `_paint_monthly_heat()` are the only writers: every path that changes the
+  numbers, the palette, the box or the plan ends in them, and they repaint backgrounds, never the text.
 - ***Settings* holds the look**: `&Settings` sits after `&Simulation` with *Heatmap...*, which opens
   `HeatmapColorsDialog` over the window; a Sequential / Diverging combo refills a `QListWidget` whose
   entries carry a swatch icon (`palette_swatch()` paints the ramp on `Base` with the same alpha ramp)
   and the palette **key** in `UserRole`. Only `Accepted` is applied
-  (`MainWindow.set_heatmap_palette` -> both views -> model + `HeatScale`), so Cancel changes nothing;
+  (`MainWindow.set_heatmap_palette` -> every heat view - the two analysis tabs and both downtime
+  tables -> model / `HeatScale`), so Cancel changes nothing;
   the dialog is built per use and `deleteLater()`ed, and the action's tooltip names the palette on
   screen.
 - ***Help* is the application about itself**: `&Help` closes the bar - *About* (`AboutDialog`: icon
@@ -85,8 +106,8 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   dialogs avoids Qt's own (`name_label`, `version_label`, `author_label`, `summary`, `viewer`,
   `path_label`).
 - **The window comes back as it was left, and every dialog reopens where it ended**: `MainWindow`
-  loads `app/preferences.py` before it builds anything (the palette is on both heat maps from the
-  first paint, with no status message - nothing was changed), `_seed_view_folders()` hands each tab the
+  loads `app/preferences.py` before it builds anything (the palette is on every heat map from
+  the first paint, with no status message - nothing was changed), `_seed_view_folders()` hands each tab the
   folder it should fall back to, `_restore_window_state()` puts the frame back only while its centre is
   on a screen and `showEvent` applies the remembered *maximised* flag once; `closeEvent` writes it all.
   A tab announces the folder a dialog ended in (`folderUsed`) **after** the file was really read or

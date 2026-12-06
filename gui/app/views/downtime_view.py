@@ -26,14 +26,40 @@ project's duration, or one task's own downtime. Switching it re-reads the run th
 is already in memory - no new simulation - and the table, the graph and the export
 all follow the chosen column.
 
-Two buttons sit at the right of the controls. *Export table as...* writes the table
-on screen to a CSV file (:func:`~app.analysis.linked.downtime_frame` supplies the
-columns, as percentages with the table's own two decimals) and *Show graph* opens
-the same numbers as three curves against downtime - the cumulative probability and
-the two edges of the band (see :mod:`app.views.downtime_chart`). Both stay disabled
-until there is a table, and an open graph follows the tab: it is redrawn by every
-sweep, by every other curve and by every other start, and it is closed when a run
-is refused or the data goes away.
+The tab is two frames side by side. **Statistical Analysis** on the left holds the
+run's controls, the table and the sentence under it; **Monthly Analysis** on the
+right holds its own two pickers, its table and the log of the run. Each frame keeps
+the controls and the words of the numbers it shows next to them, and neither depends
+on the other - only the run behind them is shared. Both tables wrap their column
+headers over two lines (*Downtime* over *(h)*, *Cumulative* over *probability*),
+which keeps a column narrow enough for the frames to stand beside each other; the
+exports and the graph legends keep the one-line names.
+
+Under each table sits the same **Colour scale** the two percentage tables of the
+analysis tabs carry (:mod:`app.views.heat`): the check box tints the numbers of
+that table with the palette chosen in *Settings > Heatmap...*, and the legend
+beside it draws the ramp they are tinted on. A ramp describes one table and only
+the cells that are a share of it: the downtime of the left table is a value
+rather than a share, so it keeps its plain background - exactly as the bound
+columns of the exceedance table do. The two tables keep a ramp of their own,
+because they are two views of the run rather than one: the strongest shade of the
+left table is its own largest probability. The right table holds three different
+quantities, so it carries **one ramp per column** instead: the downtime, the
+window waiting time and the workability are each scaled to their own largest
+value and each legend names its column and prints its unit (``h``, ``h``,
+``%``). One maximum over the three would let whichever column happens to hold the
+larger number decide the shade of the others, and 30 hours would read paler than
+30 %.
+
+Two buttons sit under the controls of the left frame, on a row of their own. *Export
+table as...* writes the table on screen to a CSV file
+(:func:`~app.analysis.linked.downtime_frame` supplies the columns, as percentages
+with the table's own two decimals) and *Show graph* opens the same numbers as three
+curves against downtime - the cumulative probability and the two edges of the band
+(see :mod:`app.views.downtime_chart`). Both stay disabled until there is a table,
+and an open graph follows the tab: it is redrawn by every sweep, by every other
+curve and by every other start, and it is closed when a run is refused or the data
+goes away.
 
 A run stays on screen until the next one replaces it, so the table can be older
 than the settings, the record or the plan behind it. The tab says so instead of
@@ -42,7 +68,7 @@ difference (:mod:`app.analysis.staleness`) and offers the one button that ends i
 *Run Simulation*. Until then the combos keep the run's own operations, because
 they are the columns of that table.
 
-The **Monthly Analysis** below the table asks a finer question in the same breath:
+The **Monthly Analysis** frame beside it asks a finer question in the same breath:
 not *what does the year look like* but *what does one point of a month look like*.
 The month is cut into as many equal parts as the settings say (*points per month*,
 1 to 20), the first day of each part stands for it, and every row reports that
@@ -54,7 +80,9 @@ scope, the percentile and the points a month are lookups, never a simulation.
 and *Show graph* opens the graph (:mod:`app.views.daily_chart`): the same points,
 six curves for P25 ... P90. Both need a run rather than a table, and the graph
 window follows the tab the same way - redrawn by another hour, closed when the
-run goes.
+run goes. Under its table sits the log of the run - the model's library, the sweep
+and what it took, the mode and the operations with their influence periods - the
+part of the run its two tables do not show.
 """
 from __future__ import annotations
 
@@ -62,9 +90,11 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QDate, Qt, Signal
+from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
@@ -110,6 +140,13 @@ from ..models.metocean import MetoceanFormatError, MetoceanSeries, write_csv_fra
 from ..models.sequence import TaskSequence
 from .daily_chart import DailyChartDialog
 from .downtime_chart import DowntimeChartDialog
+from .heat import (
+    DEFAULT_PALETTE,
+    HeatPalette,
+    HeatScale,
+    heat_colour,
+    percentage_maximum,
+)
 from .simulation_settings_dialog import SimulationSettingsDialog
 
 
@@ -146,6 +183,43 @@ STALE_HINT = (
     "again and clear this warning."
 )
 
+#: The two-line spelling the two tables show, so that a column stays narrow enough
+#: for the *Statistical Analysis* and *Monthly Analysis* frames to stand side by
+#: side. They are :data:`~app.analysis.linked.DOWNTIME_HEADERS` and
+#: :data:`~app.analysis.linked.MONTHLY_HEADERS` broken over two lines: the CSV
+#: exports, the graph legends and the stored tables keep the one-line spelling, and
+#: a test pins each pair together so the two cannot drift apart.
+DOWNTIME_HEADER_LABELS = (
+    "Downtime\n(h)",
+    "Cumulative\nprobability",
+    "95 %\nlower bound",
+    "95 %\nupper bound",
+)
+MONTHLY_HEADER_LABELS = (
+    "Month",
+    "Downtime\n(h)",
+    "Window\nWaiting (h)",
+    "Workability\n(%)",
+)
+
+#: The columns of the downtime table the colour scale tints: its three
+#: percentages. The downtime itself is a value rather than a share of the table,
+#: so it keeps its plain background - exactly as the bound columns of the
+#: exceedance table do.
+PERCENT_COLUMNS = (1, 2, 3)
+
+#: The columns of the monthly analysis the colour scale tints: all three, each
+#: against the ramp of its own. The downtime, the window waiting time and the
+#: workability share no unit, so one maximum over the table would let whichever
+#: column happens to hold the larger number flatten the other two - a point of 30
+#: hours would be the palest cell of the lot beside a workability of 100 %.
+MONTHLY_HEAT_COLUMNS = (1, 2, 3)
+
+#: The unit each of those ramps is labelled with, in the order of
+#: :data:`MONTHLY_HEAT_COLUMNS`: the table's own units, so the legend of a column
+#: can never claim a unit the column does not print.
+MONTHLY_HEAT_UNITS = ("h", "h", "%")
+
 
 class DowntimeView(QWidget):
     """The Downtime tab: the linked model, swept over the start dates of a year."""
@@ -178,6 +252,12 @@ class DowntimeView(QWidget):
         self._sweep_linked = True
         self._sweep_ms = 0
         self._table = None
+        #: The monthly analysis on screen, keyed by its headers (``None`` when the
+        #: frame holds nothing): what its colour scale is scaled against.
+        self._monthly_grid: dict[str, np.ndarray] | None = None
+        #: Palette the two colour scales take their hues from - the window's
+        #: *Settings > Heatmap...* choice, pushed in by ``set_heatmap_palette``.
+        self._heat_palette = DEFAULT_PALETTE
         self._periods: list = []
         self._prepared_ms = 0
         self._start_step = 0
@@ -511,76 +591,132 @@ class DowntimeView(QWidget):
     # -- construction ------------------------------------------------------
 
     def _build(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.addLayout(self._build_controls())
-        layout.addWidget(self._build_stale_banner())
+        # Two frames side by side, each with the controls of its own numbers: the
+        # run's statistics on the left, the monthly analysis (and the log of the run)
+        # on the right. Only the run behind them is shared, so neither frame has to
+        # know what the other one is showing.
+        layout = QHBoxLayout(self)
+        layout.setSpacing(12)
+        layout.addWidget(self._build_statistics_frame(), 1)
+        layout.addWidget(self._build_monthly_frame(), 1)
+
+    def _build_statistics_frame(self) -> QGroupBox:
+        """*Statistical Analysis*: the run's controls, its table and its summary."""
+        frame = QGroupBox("Statistical Analysis")
+        column = QVBoxLayout(frame)
+        column.addLayout(self._build_controls())
+        column.addWidget(self._build_stale_banner())
 
         self.table = QTableWidget(0, len(DOWNTIME_HEADERS))
-        self.table.setHorizontalHeaderLabels(list(DOWNTIME_HEADERS))
+        # Two-line headings: they keep the four columns narrow enough for the
+        # monthly analysis to stand beside them (see DOWNTIME_HEADER_LABELS).
+        self.table.setHorizontalHeaderLabels(list(DOWNTIME_HEADER_LABELS))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.table, 3)
+        column.addWidget(self.table, 1)
+        column.addLayout(self._build_heat_row())
 
         self.summary_label = QLabel(EMPTY_MESSAGE)
         self.summary_label.setWordWrap(True)
-        layout.addWidget(self.summary_label)
+        column.addWidget(self.summary_label)
+        return frame
 
-        monthly = QGroupBox("Monthly Analysis")
-        monthly_layout = QVBoxLayout(monthly)
-        monthly_controls = QHBoxLayout()
-        monthly_controls.addWidget(QLabel("Scope:"))
-        self.op_combo = QComboBox()
-        self.op_combo.setToolTip(
-            "What the table measures: the whole project at once, or one operation "
-            "of the sequence and its own hours of downtime."
-        )
-        self.op_combo.currentIndexChanged.connect(self._fill_monthly)
-        monthly_controls.addWidget(self.op_combo, 1)
-        monthly_controls.addWidget(QLabel("Percentile:"))
-        self.percentile_combo = QComboBox()
-        self.percentile_combo.setToolTip(
-            "The percentile every point reports: P50 is the median, P90 the "
-            "unlucky year that one point in ten is worse than."
-        )
-        for level in daily.DAILY_PERCENTILES:
-            self.percentile_combo.addItem(daily.percentile_label(level))
-        self.percentile_combo.setCurrentIndex(
-            list(daily.DAILY_PERCENTILES).index(MONTHLY_LEVEL)
-        )
-        self.percentile_combo.setEnabled(False)
-        self.percentile_combo.currentIndexChanged.connect(self._fill_monthly)
-        monthly_controls.addWidget(self.percentile_combo)
-        # Both act on the monthly analysis, so they wait for a run as well.
-        self.monthly_export_button = QPushButton("Export table as...")
-        self.monthly_export_button.setToolTip(
-            "Write the monthly analysis to a new CSV file: one row per point - "
-            "the downtime, the window waiting time and the workability of the "
-            "selected scope at the selected percentile - as the table shows them."
-        )
-        self.monthly_export_button.setEnabled(False)
-        self.monthly_export_button.clicked.connect(self._export_monthly)
-        monthly_controls.addWidget(self.monthly_export_button)
-        self.daily_button = QPushButton("Show graph")
-        self.daily_button.setToolTip(
-            "Plot the points of the monthly analysis as six percentiles - P25 to "
-            "P90 - of the model's downtime, or of the hindcast's own window "
-            "waiting and workability, for one task or the whole project."
-        )
-        self.daily_button.setEnabled(False)
-        self.daily_button.clicked.connect(self._show_daily_chart)
-        monthly_controls.addWidget(self.daily_button)
-        monthly_layout.addLayout(monthly_controls)
+    def _build_monthly_frame(self) -> QGroupBox:
+        """*Monthly Analysis*: its pickers, its table and the log of the run."""
+        frame = QGroupBox("Monthly Analysis")
+        column = QVBoxLayout(frame)
+        column.addLayout(self._build_monthly_controls())
         self.monthly_table = QTableWidget(0, len(MONTHLY_HEADERS))
-        self.monthly_table.setHorizontalHeaderLabels(list(MONTHLY_HEADERS))
+        self.monthly_table.setHorizontalHeaderLabels(list(MONTHLY_HEADER_LABELS))
         self.monthly_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        monthly_layout.addWidget(self.monthly_table)
+        # The analysis takes the room of a table, and the log below it - a fixed
+        # handful of lines - the room of a note.
+        column.addWidget(self.monthly_table, 3)
+        column.addLayout(self._build_monthly_heat_row())
         self._clear_monthly()
-        # The analysis is now a table of its own, so it gets as much room as the
-        # downtime table beside it rather than a fixed twelve rows' worth.
-        layout.addWidget(monthly, 3)
-
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        layout.addWidget(self.log, 2)
+        column.addWidget(self.log, 2)
+        return frame
+
+    def _build_heat_row(self) -> QHBoxLayout:
+        """*Colour scale* and the legend of the downtime table's ramp.
+
+        The two sit together, right under the table they describe: the check box
+        turns the tint off for a plain table and the legend says what its
+        strongest shade means. Only the percentage cells take the ramp - a
+        downtime is a value rather than a share of the table - so the ramp can
+        never be read as a comment on a number of hours.
+        """
+        row = QHBoxLayout()
+        self.heat_check = QCheckBox("Colour scale")
+        self.heat_check.setChecked(True)
+        self.heat_check.setToolTip(
+            "Tint the percentage cells of the table by their value: the strongest "
+            "shade is the largest percentage on screen, a 0 % cell stays plain. "
+            "The downtime column keeps its normal background."
+        )
+        self.heat_check.toggled.connect(self._on_heat_toggled)
+        row.addWidget(self.heat_check)
+        self.heat_scale = HeatScale()
+        self.heat_scale.setToolTip(
+            "The ramp of the table: the left end is 0 % and the right end the "
+            "largest percentage on screen. The tint follows the square root of a "
+            "percentage, so the small ones stay visible too."
+        )
+        row.addWidget(self.heat_scale)
+        row.addStretch(1)
+        # Nothing to shade and nothing to describe before a table.
+        self.heat_check.setEnabled(False)
+        self.heat_scale.setVisible(False)
+        return row
+
+    def _build_monthly_heat_row(self) -> QVBoxLayout:
+        """*Colour scale* and one legend per column of the monthly table.
+
+        The three columns are three different quantities - hours twice and a share
+        of the year once - so they cannot share a ramp: each is tinted against its
+        own largest value, and each legend names the column it describes and the
+        unit that column prints. A single bar over the three would have to be read
+        against a maximum that belongs to one column only, which is exactly the
+        mistake the two frames side by side are built to avoid.
+        """
+        block = QVBoxLayout()
+        row = QHBoxLayout()
+        self.monthly_heat_check = QCheckBox("Colour scale")
+        self.monthly_heat_check.setChecked(True)
+        self.monthly_heat_check.setToolTip(
+            "Tint every column of the table by its own values: the strongest shade "
+            "of a column is that column's largest value on screen, a 0 point stays "
+            "plain. Each column is scaled to itself, so hours and percentages "
+            "never share a ramp. The dates keep their normal background."
+        )
+        self.monthly_heat_check.toggled.connect(self._on_monthly_heat_toggled)
+        row.addWidget(self.monthly_heat_check)
+        row.addStretch(1)
+        block.addLayout(row)
+        # One bar per column, named after the column and written in its unit.
+        self.monthly_heat_titles: dict[int, QLabel] = {}
+        self.monthly_heat_scales: dict[int, HeatScale] = {}
+        for column, unit in zip(MONTHLY_HEAT_COLUMNS, MONTHLY_HEAT_UNITS):
+            line = QHBoxLayout()
+            title = QLabel(MONTHLY_HEADERS[column])
+            line.addWidget(title)
+            self.monthly_heat_titles[column] = title
+            scale = HeatScale(unit=unit)
+            scale.setToolTip(
+                f"The ramp of the {MONTHLY_HEADERS[column]} column: the left end is "
+                "0 and the right end this column's largest value on screen. The "
+                "tint follows the square root of a value, so the small ones stay "
+                "visible too."
+            )
+            line.addWidget(scale, 1)
+            block.addLayout(line)
+            self.monthly_heat_scales[column] = scale
+            # Nothing to describe before a table, for any of the three.
+            title.setVisible(False)
+            scale.setVisible(False)
+        self.monthly_heat_check.setEnabled(False)
+        return block
 
     def _build_stale_banner(self) -> QWidget:
         """The strip that says the table is older than its inputs (hidden at first).
@@ -634,9 +770,16 @@ class DowntimeView(QWidget):
         self._stale_banner = banner
         return banner
 
-    def _build_controls(self) -> QHBoxLayout:
-        controls = QHBoxLayout()
-        controls.addWidget(QLabel("Start date:"))
+    def _build_controls(self) -> QVBoxLayout:
+        """Which run is on screen, then the two things to do with its table.
+
+        Two rows, not one: the frame shares the tab with the monthly analysis, so a
+        single row of pickers *and* the two buttons - the buttons are the widest
+        things in it - would set the whole tab wider than the window it opens in.
+        """
+        controls = QVBoxLayout()
+        pickers = QHBoxLayout()
+        pickers.addWidget(QLabel("Start date:"))
         self.date_edit = QDateEdit(FIRST_DAY)
         self.date_edit.setDisplayFormat("d MMMM")
         self.date_edit.setCalendarPopup(True)
@@ -650,7 +793,7 @@ class DowntimeView(QWidget):
         )
         self.date_edit.setEnabled(False)
         self.date_edit.dateChanged.connect(self._on_start_changed)
-        controls.addWidget(self.date_edit)
+        pickers.addWidget(self.date_edit)
         self.hour_combo = QComboBox()
         self.hour_combo.setMinimumWidth(80)
         self.hour_combo.setToolTip(
@@ -659,14 +802,16 @@ class DowntimeView(QWidget):
         )
         self.hour_combo.setEnabled(False)
         self.hour_combo.currentIndexChanged.connect(self._on_start_changed)
-        controls.addWidget(self.hour_combo)
+        pickers.addWidget(self.hour_combo)
 
-        controls.addWidget(QLabel("Curve:"))
+        pickers.addWidget(QLabel("Curve:"))
         self.curve_combo = QComboBox()
         self.curve_combo.currentIndexChanged.connect(self._fill_table)
-        controls.addWidget(self.curve_combo, 1)
+        pickers.addWidget(self.curve_combo, 1)
+        controls.addLayout(pickers)
 
         # Both act on the table below, so they stay grey until there is one.
+        buttons = QHBoxLayout()
         self.export_button = QPushButton("Export table as...")
         self.export_button.setToolTip(
             "Write the table to a new CSV file: one row per downtime value, with "
@@ -675,7 +820,7 @@ class DowntimeView(QWidget):
         )
         self.export_button.setEnabled(False)
         self.export_button.clicked.connect(self._export_table)
-        controls.addWidget(self.export_button)
+        buttons.addWidget(self.export_button)
         self.chart_button = QPushButton("Show graph")
         self.chart_button.setToolTip(
             "Plot the same numbers against downtime: the cumulative probability as "
@@ -683,7 +828,65 @@ class DowntimeView(QWidget):
         )
         self.chart_button.setEnabled(False)
         self.chart_button.clicked.connect(self._show_chart)
-        controls.addWidget(self.chart_button)
+        buttons.addWidget(self.chart_button)
+        buttons.addStretch(1)
+        controls.addLayout(buttons)
+        return controls
+
+    def _build_monthly_controls(self) -> QVBoxLayout:
+        """What the monthly analysis measures - and the two ways out of it.
+
+        Two rows for the same reason as :meth:`_build_controls`, so that the two
+        frames keep the same shape.
+        """
+        controls = QVBoxLayout()
+        pickers = QHBoxLayout()
+        pickers.addWidget(QLabel("Scope:"))
+        self.op_combo = QComboBox()
+        self.op_combo.setToolTip(
+            "What the table measures: the whole project at once, or one operation "
+            "of the sequence and its own hours of downtime."
+        )
+        self.op_combo.currentIndexChanged.connect(self._fill_monthly)
+        pickers.addWidget(self.op_combo, 1)
+        pickers.addWidget(QLabel("Percentile:"))
+        self.percentile_combo = QComboBox()
+        self.percentile_combo.setToolTip(
+            "The percentile every point reports: P50 is the median, P90 the "
+            "unlucky year that one point in ten is worse than."
+        )
+        for level in daily.DAILY_PERCENTILES:
+            self.percentile_combo.addItem(daily.percentile_label(level))
+        self.percentile_combo.setCurrentIndex(
+            list(daily.DAILY_PERCENTILES).index(MONTHLY_LEVEL)
+        )
+        self.percentile_combo.setEnabled(False)
+        self.percentile_combo.currentIndexChanged.connect(self._fill_monthly)
+        pickers.addWidget(self.percentile_combo)
+        controls.addLayout(pickers)
+
+        # Both act on the monthly analysis, so they wait for a run as well.
+        buttons = QHBoxLayout()
+        self.monthly_export_button = QPushButton("Export table as...")
+        self.monthly_export_button.setToolTip(
+            "Write the monthly analysis to a new CSV file: one row per point - "
+            "the downtime, the window waiting time and the workability of the "
+            "selected scope at the selected percentile - as the table shows them."
+        )
+        self.monthly_export_button.setEnabled(False)
+        self.monthly_export_button.clicked.connect(self._export_monthly)
+        buttons.addWidget(self.monthly_export_button)
+        self.daily_button = QPushButton("Show graph")
+        self.daily_button.setToolTip(
+            "Plot the points of the monthly analysis as six percentiles - P25 to "
+            "P90 - of the model's downtime, or of the hindcast's own window "
+            "waiting and workability, for one task or the whole project."
+        )
+        self.daily_button.setEnabled(False)
+        self.daily_button.clicked.connect(self._show_daily_chart)
+        buttons.addWidget(self.daily_button)
+        buttons.addStretch(1)
+        controls.addLayout(buttons)
         return controls
 
     # -- the settings and the sweep ----------------------------------------
@@ -1117,6 +1320,12 @@ class DowntimeView(QWidget):
         # The scope and the percentile act on the monthly analysis of that run.
         self.op_combo.setEnabled(self.op_combo.count() > 0)
         self.percentile_combo.setEnabled(has_run)
+        # Each colour scale follows its own table: no table, nothing to shade and
+        # nothing to describe.
+        self.heat_check.setEnabled(has_table)
+        self.monthly_heat_check.setEnabled(has_run)
+        self._paint_statistics_heat()
+        self._paint_monthly_heat()
         # A run read from a file has one start - the one it was saved with - so
         # neither control can pick another until *Run Simulation* recomputes the
         # sweep.
@@ -1147,6 +1356,125 @@ class DowntimeView(QWidget):
             index = int(np.searchsorted(table.downtime, percentile.downtime))
             rows.add(min(max(index, 0), last))
         return rows
+
+    # -- the two colour scales ----------------------------------------------
+
+    @property
+    def heatmap_palette(self) -> HeatPalette:
+        """Palette every ramp of the tab is drawn with."""
+        return self._heat_palette
+
+    def set_heatmap_palette(self, palette: HeatPalette) -> None:
+        """Recolour both tables and all four legends - *Settings > Heatmap...*.
+
+        The numbers, the peaks and the scroll position stay as they are: only the
+        hue of every tinted background changes, so a palette can be tried without
+        rebuilding either table.
+        """
+        chosen = palette or DEFAULT_PALETTE
+        self._heat_palette = chosen
+        self.heat_scale.set_heat_palette(chosen)
+        for scale in self.monthly_heat_scales.values():
+            scale.set_heat_palette(chosen)
+        self._paint_statistics_heat()
+        self._paint_monthly_heat()
+
+    def _on_heat_toggled(self, *_args) -> None:
+        """Show or hide the tint of the downtime table, and its legend."""
+        self._paint_statistics_heat()
+
+    def _on_monthly_heat_toggled(self, *_args) -> None:
+        """Show or hide the tint of the monthly analysis and its three legends."""
+        self._paint_monthly_heat()
+
+    def _paint_statistics_heat(self) -> None:
+        """Tint the percentage cells of the downtime table, or give them back.
+
+        The ramp is scaled to the largest percentage the table prints, so the
+        strongest cell of a short table is as deep as the strongest cell of a
+        long one; a 0 % cell stays plain, which is what keeps "no samples" apart
+        from "a small share". The cells are recoloured in place - the numbers and
+        the scroll position are never touched.
+        """
+        table = self._table
+        arrays = (
+            ()
+            if table is None
+            else tuple(
+                (column, np.asarray(values, dtype=float) * 100.0)
+                for column, values in zip(
+                    PERCENT_COLUMNS, (table.probability, table.lower, table.upper)
+                )
+            )
+        )
+        peak = percentage_maximum(*(values for _column, values in arrays))
+        self.heat_scale.set_maximum(peak)
+        self.heat_scale.setVisible(table is not None and self.heat_check.isChecked())
+        if table is None:
+            return
+        shaded = self.heat_check.isChecked()
+        for column, values in arrays:
+            for row in range(min(self.table.rowCount(), int(values.size))):
+                self._tint(
+                    self.table,
+                    row,
+                    column,
+                    float(values[row]),
+                    peak if shaded else None,
+                )
+
+    def _paint_monthly_heat(self) -> None:
+        """Tint every column of the monthly analysis against the ramp of its own.
+
+        The three columns hold three different quantities - the downtime and the
+        window waiting time in hours, the workability as a share of the year - so
+        each is scaled to its own largest value instead of to one maximum over the
+        table. A ramp shared by the three would let the column holding the larger
+        number decide the shade of the others, and 30 hours would read paler than
+        30 %. Each legend says which column it describes and in which unit. The
+        cells are recoloured in place: the numbers, the export and the pickers are
+        never touched, and a 0 point or a NaN point stays plain.
+        """
+        grid = self._monthly_grid
+        shaded = self.monthly_heat_check.isChecked()
+        for column in MONTHLY_HEAT_COLUMNS:
+            values = (
+                None
+                if grid is None
+                else np.asarray(grid[MONTHLY_HEADERS[column]], dtype=float)
+            )
+            peak = 0.0 if values is None else percentage_maximum(values)
+            scale = self.monthly_heat_scales[column]
+            scale.set_maximum(peak)
+            # A column without numbers has no ramp to describe, and an unticked
+            # scale has none to show either: bar and caption wait together.
+            scale.setVisible(values is not None and shaded)
+            self.monthly_heat_titles[column].setVisible(values is not None and shaded)
+            if values is None:
+                continue
+            for row, value in enumerate(
+                values.ravel()[: self.monthly_table.rowCount()]
+            ):
+                self._tint(
+                    self.monthly_table,
+                    row,
+                    column,
+                    float(value),
+                    peak if shaded else None,
+                )
+
+    def _tint(self, table: QTableWidget, row: int, column: int, value, peak) -> None:
+        """Tint one cell of ``table`` with the ramp; a ``None`` peak clears it.
+
+        A cell that is not there, a NaN point (a day no year answered) and a peak
+        of zero all leave the normal background, so an empty cell never looks
+        like a colour.
+        """
+        item = table.item(row, column)
+        if item is None:
+            return
+        colour = None if peak is None else heat_colour(value, peak, self._heat_palette)
+        item.setBackground(QBrush(colour) if colour is not None else QBrush())
 
     def points_per_month(self) -> int:
         """The days of each month the monthly analysis reports, clamped to the form.
@@ -1234,6 +1562,7 @@ class DowntimeView(QWidget):
         if values is None:
             self._clear_monthly()
             return
+        self._monthly_grid = values
         self._layout_monthly()
         row = 0
         for number, days in enumerate(
@@ -1251,13 +1580,16 @@ class DowntimeView(QWidget):
                     self.monthly_table.setItem(row, column, item)
                 row += 1
         self.monthly_table.resizeColumnsToContents()
+        self._paint_monthly_heat()
 
     def _clear_monthly(self) -> None:
         """Empty the monthly analysis, keeping its points and the headers.
 
         The rows stay - one per point of the current resolution - and only their
-        numbers go: an empty table still says which points it would report.
+        numbers go: an empty table still says which points it would report, and
+        the colour scale of the frame is left with nothing to shade.
         """
+        self._monthly_grid = None
         self._layout_monthly()
         row = 0
         for number, days in enumerate(
@@ -1270,6 +1602,10 @@ class DowntimeView(QWidget):
                 for column in range(1, len(MONTHLY_HEADERS)):
                     self.monthly_table.setItem(row, column, QTableWidgetItem(""))
                 row += 1
+        # The frame holds half the tab, so the empty table fits its content as well:
+        # four default-width columns would scroll where the numbers do not.
+        self.monthly_table.resizeColumnsToContents()
+        self._paint_monthly_heat()
 
     def _layout_monthly(self) -> None:
         """Give the monthly table one row per point of the current resolution."""
