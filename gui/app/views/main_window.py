@@ -134,21 +134,23 @@ class MainWindow(QMainWindow):
         self.activity_view = ActivityView()
         self.downtime_view = DowntimeView()
 
-        # One heat map palette for the whole window: the two percentage tables
-        # share the ramp, so *Settings > Heatmap...* only has to recolour both.
+        # One heat map palette for the whole window: the two percentage tables and
+        # the two downtime tables share the ramp, so *Settings > Heatmap...* only
+        # has to recolour every one of them.
         # The palette chosen in the previous run is already on the tables when
         # they appear; nothing was "changed", so no status message says so.
         restored_palette = find_palette(self.preferences.heatmap_palette)
         self.heatmap_palette = restored_palette or DEFAULT_PALETTE
         self.exceedance_view.set_heatmap_palette(self.heatmap_palette)
         self.hstp_view.set_heatmap_palette(self.heatmap_palette)
+        self.downtime_view.set_heatmap_palette(self.heatmap_palette)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.import_view, "1. Metocean data")
         self.tabs.addTab(self.exceedance_view, "2. Exceedance analysis")
         self.tabs.addTab(self.hstp_view, "3. Hs / Tp")
         self.tabs.addTab(self.activity_view, "4. Activities")
-        self.tabs.addTab(self.downtime_view, "5. Downtime (sequence)")
+        self.tabs.addTab(self.downtime_view, "5. Downtime analysis")
         self.setCentralWidget(self.tabs)
 
         self.import_view.seriesLoaded.connect(self._on_series_loaded)
@@ -406,11 +408,11 @@ class MainWindow(QMainWindow):
         return self.downtime_view.run_simulation()
 
     def show_heatmap_settings(self) -> bool:
-        """*Settings > Heatmap...*: pick the palette both heat maps are drawn with.
+        """*Settings > Heatmap...*: pick the palette every heat map is drawn with.
 
         The dialog only reports what the user chose; *OK* is the moment the choice
-        is applied, so a cancelled or closed dialog leaves both tabs exactly as
-        they were and the palette on screen never changes without being asked for.
+        is applied, so a cancelled or closed dialog leaves the tabs exactly as they
+        were and the palette on screen never changes without being asked for.
         Returns ``True`` when a palette was applied.
         """
         dialog = HeatmapColorsDialog(self, self.heatmap_palette)
@@ -423,15 +425,16 @@ class MainWindow(QMainWindow):
     def set_heatmap_palette(self, palette: HeatPalette) -> None:
         """Draw every heat map of the application with ``palette``.
 
-        The window owns the choice because the two tables live in two independent
-        views: the palette is pushed to each, table and legend alike, so neither
-        tab can keep a ramp the other no longer uses. The numbers are not touched -
+        The window owns the choice because the heat maps live in independent
+        views: the palette is pushed to each, table and legend alike, so no tab
+        can keep a ramp the others no longer use. The numbers are not touched -
         only the hue of a tinted background changes.
         """
         chosen = palette or DEFAULT_PALETTE
         self.heatmap_palette = chosen
         self.exceedance_view.set_heatmap_palette(chosen)
         self.hstp_view.set_heatmap_palette(chosen)
+        self.downtime_view.set_heatmap_palette(chosen)
         action = getattr(self, "heatmap_action", None)
         if action is not None:  # the menu is built after the views
             action.setToolTip(f"Currently {chosen.name}.")

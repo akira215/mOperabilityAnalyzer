@@ -1,16 +1,17 @@
 """The Settings menu's *Heatmap...* dialog: the palette every heat map is drawn with.
 
-The two percentage tables of the analysis tabs print a few hundred numbers and tint
-them with one ramp. Which ramp is a matter of taste and of the screen the tables are
-read on, so the choice is offered once, in one place: this dialog picks the *type* of
-scale - a **sequential** one whose strength grows along one hue family, or a
-**diverging** one that runs from one contrast colour through a neutral middle to
-another - and then the palette itself, each entry shown as the gradient it draws.
+The tables that print shares - the two analysis tabs and the two of the Downtime tab -
+print a few hundred numbers and tint them with a ramp. Which ramp is a matter of taste
+and of the screen the tables are read on, so the choice is offered once, in one place:
+this dialog picks the *type* of scale - a **sequential** one whose strength grows along
+one hue family, or a **diverging** one that runs from one contrast colour through a
+neutral middle to another - and then the palette itself, each entry shown as the
+gradient it draws.
 
 The preview is the real thing: a swatch is painted exactly as a cell and the legend
 are, on the ``Base`` background with the square-root alpha ramp of
 :mod:`app.views.heat`, so what the list shows is what the tables will look like.
-Nothing is applied until *OK*: a cancelled dialog leaves both tabs as they were.
+Nothing is applied until *OK*: a cancelled dialog leaves every tab as it was.
 """
 from __future__ import annotations
 
@@ -54,7 +55,8 @@ _HELP_PALETTE = (
 )
 _HELP_NOTE = (
     "The palette applies to every heat map of the application - the exceedance "
-    "table and the Hs / Tp table alike."
+    "table, the Hs / Tp table and both tables of the Downtime tab, whose monthly "
+    "analysis carries one ramp per column."
 )
 
 

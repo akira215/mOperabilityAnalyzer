@@ -56,7 +56,7 @@ PURPOSE_PARAGRAPHS = (
     "frequencies counted from the hindcast itself. One simulated year is one "
     "sample of the downtime distribution, and the answer is a table of downtime "
     "against cumulative probability with its 95 % DKW band - for a chosen start "
-    "date of the year - beside the monthly diagnostics, the exports and the "
+    "date of the year - beside the monthly analysis, the exports and the "
     "graphs.",
     "It is free software under the GNU General Public License v3, written in "
     "Python (PySide6) over a portable C++17 core, and it runs on Windows, macOS "

@@ -15,7 +15,7 @@ gui/             PySide6 application
   app/models/    metocean series, activity data models, the task sequence (uids, links) and the
                  one project document (.mopr)
   app/analysis/  workable states, the linked model's inputs, the downtime table and
-                 its monthly frame, the daily percentile curves, range tables,
+                 its monthly analysis, the daily percentile curves, range tables,
                  planned schedule
   app/bridge/    ctypes bridge to the C++ core
   app/views/     Qt views (import + CSV layout, exceedance, Hs-Tp, activities, downtime,
@@ -99,8 +99,8 @@ Workflow: import a metocean CSV (tab 1), read its monthly range table and exceed
 graph (tab 2), its joint Hs / Tp table (tab 3), plan the activities (tab 4), then run
 **Simulation > Run Simulation** and read the table of tab 5. The run's controls - the
 simulated years, the timestep, the linked mode and the runs a day - are edited in
-**Simulation > Simulation Settings**, beside the *Activities* menu. The colours the two
-analysis tabs tint their cells with are chosen once, in **Settings > Heatmap...**, and
+**Simulation > Simulation Settings**, beside the *Activities* menu. The colours the tabs
+tint their cells with are chosen once, in **Settings > Heatmap...**, and
 the menu after it is about the application itself: **Help > About** names the author and
 the version this copy runs, with a short account of what it does, **Help > Licence** shows
 the `LICENSE` file the program ships with, and **Help > GitHub repository** /
@@ -118,14 +118,20 @@ is still a triangle. No icon set is bundled, credited or downloaded.
 
 *File > Save project* writes the whole session to one `.mopr` file: the metocean record
 (the canonical frame as CSV text, with the column map and the import's notes), the task
-plan (`TaskSequence.to_dict()`) and the downtime run - its controls and the ECDF rows and
-percentiles of every curve. *File > Open project* puts the three back on screen in the
-order the tabs need them, and nothing is simulated: the table is the one the run that
+plan (`TaskSequence.to_dict()`) and the downtime run - its controls, the ECDF rows and
+percentiles of every curve, and the numbers of the monthly analysis: the three columns of
+every scope at the percentile on screen. *File > Open project* puts the three back on screen
+in the order the tabs need them, and nothing is simulated: the table is the one the run that
 wrote the file produced, so it shows even on a machine without the core library, and the
 controls come back - in the Simulation settings dialog too - so one press of
-*Run Simulation* reproduces the sweep. The monthly diagnostics
-and the daily graph need the simulated years themselves and are not kept - the tab says
-so until *Run Simulation* is pressed. The document is plain JSON, so it can be read, diffed
+*Run Simulation* reproduces the sweep. The monthly table comes back the same way - its rows,
+its export and its three colour scales, the scope picker being a lookup over the stored
+numbers - and so does the **daily graph**: the six percentiles of every one of its points,
+for the project and for every operation, travel with the run, so *Show graph* opens on a
+reopened file without simulating anything. Only another percentile of that table needs the
+simulated years and waits for that press, which the tab says under the table. The points a
+month the frame is drawn at travel with it, and a point no year answered is written as
+`null` rather than as a bare `NaN`. The document is plain JSON, so it can be read, diffed
 and mailed; `PROJECT_VERSION` is refused by name ("written by a newer version") rather than
 guessed at. Saving an empty window is allowed: a block the session does not have is
 `null`.
@@ -497,8 +503,8 @@ flatten them), the two bound columns and the bold **Total** column stay plain, a
 combination the record never met stays plain too. Clearing the box, or a file without
 both quantities, leaves the plain table and no legend.
 
-**Settings > Heatmap...** chooses the ramp both tables and both legends are drawn
-with, and only that: the numbers, the peaks and the exports never change. The dialog
+**Settings > Heatmap...** chooses the ramp every table and every legend of the application
+is drawn with, and only that: the numbers, the peaks and the exports never change. The dialog
 offers two **types** of scale - a **Sequential** one whose strength grows along one
 hue family (seven palettes, Ocean being the original blue) and a **Diverging** one
 that runs from one contrast colour through a neutral middle to another (six
@@ -513,7 +519,8 @@ session setting: it colours the window, and a `.mopr` project file does not carr
 **sequence** instead of one task at a time. Its verbs are in the **Simulation** menu beside
 *Activities*: **Simulation Settings...** holds the four controls of a run - the simulated
 **years**, the **step**, **Linked** and how many **runs a day** to compute (1 - 24, so twice
-a day means 00:00 and 12:00, three times 00:00, 08:00 and 16:00) - and **Run Simulation**
+a day means 00:00 and 12:00, three times 00:00, 08:00 and 16:00) - plus the **points per
+month** the analysis below the table reports - and **Run Simulation**
 sweeps **the whole year** at those hours, from 00:00 to the end of 31 December: one run per
 day and hour (a non-leap year, so every date maps to exactly one timestep; 365 runs for one a
 day, 8760 for one an hour). Both bring this tab to the front, because it is where the settings
@@ -525,18 +532,51 @@ of the sweep: choosing another day or hour only re-reads that run - no second si
 the length of one timestep in minutes and starts at the interval of the imported file,
 because a 3-hourly hindcast is naturally a 3-hour model — unless the import tab has put the
 record on a 1 h grid, when it starts at 60. A dialog entry carries its help on hover, on the
-field and on its label, and the line under the four says what the choice costs
-(`730 run(s): every day of the year at 00:00 and 12:00, 1000 simulated year(s) each.`).
+field and on its label, and the line under the five says what the choice costs
+(`730 run(s): every day of the year at 00:00 and 12:00, 1000 simulated year(s) each, sampled
+as 36 point(s) a year.`). **Points per month** is the one entry that is not part of the run:
+the sweep always computes every day, and this only says how many days of each month the
+monthly analysis prints, so changing it re-reads the table on the spot - the amber strip
+below stays silent, because nothing that was simulated moved.
 **Curve** chooses what the table describes: the
 total downtime of the sequence (the default), the project duration, or the downtime of a
 single task. The table lists the downtime against
 its **cumulative probability**, with the **95 % Dvoretzky-Kiefer-Wolfowitz band** of
 equation 4.3 on either side; the rows where P50, P80 and P90 are reached are in bold,
-and the lines under the table state them with the ends of their band. Below it, the
-**monthly diagnostics** of one operation repeat the workability and the mean waiting
-time (with its standard deviation) per calendar month, and the log states the model all
-of it came from: every operation with its duration, its predecessor and the influence
-periods of that pair.
+and the lines under the table state them with the ends of their band. Beside it stands the
+second frame, the **Monthly Analysis**, which reads the same run at a finer grain: every
+month is cut into as many equal parts as *points per month* says (1 to 20, three by
+default), the first day of each part stands for it, and each row carries that day's
+**downtime**, **window waiting time** and **workability** at the chosen percentile - the
+model's answer for the first, the hindcast's own for the two others - for the whole project
+or for one operation. The two frames are named for what they hold: **Statistical Analysis**
+keeps the run, its table and the lines under it, **Monthly Analysis** its own pickers, its
+table and the log of the run, which states the model all of it came from - every operation
+with its duration, its predecessor and the influence periods of that pair. Both tables wrap
+their column headings over two lines (*Downtime* over *(h)*, *Cumulative* over *probability*),
+which keeps a column narrow enough for the two frames to share the width of the window; the
+CSV files keep the one-line names.
+
+Under each of the two tables a **Colour scale** check box turns on a **heat map** of the
+numbers that table prints, drawn with the palette of **Settings > Heatmap...**. In
+**Statistical Analysis** the cumulative probability and the two edges of its band are
+tinted and the three of them are scaled to the **largest share of that table**, so the
+deepest colour belongs to the row that reaches it, while the downtime column keeps its
+normal background, because an hour count is a value and not a share of the table. In
+**Monthly Analysis** **every column carries a heat map of its own**: the downtime, the
+window waiting time and the workability share no unit, so each is scaled to its own
+largest value instead of to one maximum over the table - a maximum shared by the three
+would let whichever column happens to hold the larger number decide the shade of the
+others, and 30 hours would read paler than 30 %. Each of those ramps has its own legend
+under the check box, labelled with the column it describes and written in that column's
+unit (`h`, `h`, `%`), so no shade can be misread across columns; each ramp peaks on its
+own column in the same way the two frames peak on their own table. Every legend runs
+from the background of an empty cell on the left to the largest value on screen on the
+right, and its tint follows the **square root** of the value, like the two analysis
+tabs. A 0 cell (an unworkable point, a start no year needed), a point no year answered
+and a frame without numbers stay plain, and clearing a box gives the plain table back
+without touching the numbers, the exports, the pickers or an open graph; another scope,
+percentile or curve re-scales the ramps to the table they now show.
 
 The table is **not thrown away when an input moves**: it belongs to the settings, the record
 and the plan it was computed with, so editing a task, importing another file or changing a
@@ -590,22 +630,30 @@ day's and hour's run of the sweep and redraws both; a row of **check boxes** nam
 next to a swatch of its colour and hides it alone, and a run the model refuses closes the
 window rather than leave a picture of numbers that are gone.
 
-The **monthly diagnostics** below the table carry a pair of buttons of their own, and both need a
-run rather than a table. **Export table as...** writes the twelve rows of the operation the
-picker shows - the month spelled out, the workability to three decimals and the two waiting
-columns in hours to two, as numbers and not as text, so the file can be summed and plotted -
-proposing `monthly_<task>.csv` in the folder of the analysed CSV (or of the last export), and
-reporting the file in the status bar. **Show graph** opens the **daily graph**: the model's 365
-days across the x axis in twelve month bands, and six curves per day - P25, P50, P60, P70, P80
-and P90 of the values that day collected, the median drawn thicker, each curve behind its own
-check box. Its own **Metric** picker chooses the model's **downtime** (the chosen hour's run
-picked out of every day of the sweep) or the hindcast's own **window waiting time** and
-**workability** (measured on the record, one value per calendar day and year); its own **Scope**
-picker chooses the whole project or one task. Every combination is a lookup into the run that is
-already there - nothing is simulated again, and changing either picker redraws at once. A share
-always fills the 0 - 100 % axis, hours get a round top about five grid lines above the tallest
-curve, 29 February is left out because the model's year has 365 days, and a run the model
-refuses closes this window as well.
+The **Monthly Analysis** frame carries a pair of buttons of its own, and both need numbers
+rather than a table: a run in memory, or the ones a project file kept. Its two pickers say
+what the rows measure - the **Scope**, the whole project (the default) or one operation, and
+the **Percentile**, P25 to P90 with P50 the default - and both are lookups into the run in
+memory: no simulation, a new column at once. A reopened project keeps the numbers of one
+percentile, the one it was saved at, so its scope picker reads them at once and only the
+percentile picker waits for *Run Simulation*.
+**Export table as...** writes the rows on screen - `12 × points per month` of them, the point
+spelled out (`3 April`), the downtime and the window waiting time in hours to two decimals and
+the workability in percent, as numbers and not as text, so the file can be summed and plotted
+- proposing `monthly_project.csv` or `monthly_<task>.csv` in the folder of the analysed CSV (or
+of the last export), and reporting the file in the status bar. **Show graph** opens the
+**daily graph**: the model's year across the x axis in twelve month bands, and six curves per
+point - P25, P50, P60, P70, P80 and P90 of the values that point collected, the median drawn
+thicker, each curve behind its own check box. Its own **Metric** picker chooses the model's
+**downtime** (the chosen hour's run picked out of every point of the sweep) or the hindcast's
+own **window waiting time** and **workability** (measured on the record, one value per calendar
+day and year); its own **Scope** picker chooses the whole project or one task. Every
+combination is a lookup into the run that is already there - or into the curves a project
+file kept, which is what lets *Show graph* open on a reopened project: nothing is simulated
+again, and changing either picker redraws at once. A share always fills the 0 - 100 % axis,
+hours get a round top about five grid lines above the tallest curve, 29 February is left out
+because the model's year has 365 days, and a run the model refuses closes this window as
+well.
 
 | Field | Required | Example aliases |
 |-------|----------|-----------------|
@@ -673,7 +721,8 @@ cross-transitions of equation 6.1, the influence-period distribution of every pa
 in the opaque model. `markov_run` then simulates `n_years` years from any
 start date and writes the "dwt" array of Table 4.3: `n_years × n_ops` hours of downtime
 with `NaN` for a year that did not finish, plus the total downtime, the project duration
-and the monthly diagnostics. `linked = 0` runs the same operations without links, as the
+and the model's own monthly workability and waiting time. `linked = 0` runs the same
+operations without links, as the
 independent baseline. `markov_ecdf_table` turns one sample per year into the table of
 section 4.4 with its band (`tight = 1` selects Massart's sharper bound).
 `markov_start_step` maps a calendar date to the timestep of the simulated year.
@@ -702,7 +751,11 @@ answer can be counted by hand, including the worked example of figure 6.6
 a pair that finishes back to back, and the three couplings the joint chain cannot carry.
 `tests/test_daily.py` pins the daily graph's two grids - the record's own waiting time and
 workability counted per calendar day and year with 29 February left out, and the sweep's runs of
-one hour - and the six percentiles taken across a day's years.
+one hour - the six percentiles taken across a day's years, the points a month that cut every
+month into equal parts (`month_points`, `points_of_year`) so the graph and the monthly table
+describe the same days, and the JSON a project file keeps of those curves (`to_dict` /
+`from_dict`, a missing number as `null`, a curve a file cannot draw refused rather than
+half-read).
 `tests/test_project.py` pins the project document: a window saved and reopened gives the same
 record, the same plan (task for task, `to_dict()` against `to_dict()`) and the same table numbers,
 an empty window writes `null` blocks, and a file with another version, a wrong block type, a
@@ -721,7 +774,7 @@ temporary directory, so no test touches a developer's own profile.
 *Activities*, *Run Simulation* wakes up only when there is both a record and a plan, the
 settings dialog holds the four controls with help on every field and its label, the
 **Settings** menu precedes the **Help** menu that closes the bar, *Heatmap...* recolours
-both tables (and only when accepted), the Downtime tab no longer carries a years / step /
+every heat map (and only when accepted), the Downtime tab no longer carries a years / step /
 linked / *Run* control of its own, and **Help** is always live: *About* names the author and the
 version with a summary of at most 150 lines, *Licence* shows the `LICENSE` file character for
 character without naming the folder it came from (and says where it looked when the file is

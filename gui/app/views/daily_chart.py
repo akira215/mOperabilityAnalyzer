@@ -1,13 +1,18 @@
-"""Daily graph: the six percentiles of each day of the year, one curve each.
+"""Daily graph: the six percentiles of each point of the year, one curve each.
 
-Where the monthly diagnostics of the downtime tab summarise a month, this window
-opens the same question one day at a time: the x axis is the calendar (twelve
-month bands, so it names months rather than printing 365 day numbers) and the y
-axis is the chosen metric. Six curves carry the spread of a day's answer - P25,
-P50, P60, P70, P80 and P90 - from the light blue of the lower quartile to the red
-of the upper decile, so the band between the outermost two is how much one day
-differs from year to year, and the median is drawn thicker because it is the line
-a reader follows first.
+Where the monthly analysis of the downtime tab reports one number per point of a
+month, this window opens the same question as a picture: the x axis is the
+calendar (twelve month bands, so it names months rather than printing day
+numbers) and the y axis is the chosen metric. Six curves carry the spread of a
+point's answer - P25, P50, P60, P70, P80 and P90 - from the light blue of the
+lower quartile to the red of the upper decile, so the band between the outermost
+two is how much one day differs from year to year, and the median is drawn
+thicker because it is the line a reader follows first.
+
+The points themselves are the tab's: *points per month* cuts every month into
+equal parts and the first day of each part stands for it
+(:func:`~app.analysis.daily.month_points`), so the graph and the table below it
+describe exactly the same days - three points a month are thirty-six a year.
 
 The window follows the pattern of the other two graphs
 (:mod:`app.views.downtime_chart`, :mod:`app.views.exceedance_chart`): one
@@ -20,7 +25,9 @@ showing - and both go through the tab (:meth:`app.views.downtime_view
 DowntimeView.daily_curves`), which owns the runs and the hindcast. *Metric* picks
 the model's downtime or one of the record's own two diagnostics, and *Scope*
 picks one task or the whole project; changing either redraws, and nothing is
-simulated again.
+simulated again. A reopened project answers the same two combos from the curves
+its file kept: the window draws the picture it was saved with, six percentiles and
+all, without the simulated years.
 """
 from __future__ import annotations
 
@@ -271,21 +278,21 @@ class DailyChartDialog(QDialog):
 
         first = percentile_label(curves.levels[0])
         last = percentile_label(curves.levels[-1])
+        sample = (
+            f"every one of the {DAY_COUNT} days"
+            if curves.points_per_month is None
+            else f"{len(curves.points)} point(s) a year - {curves.points_per_month} a month"
+        )
         self.setWindowTitle(f"Daily graph - {curves.label}")
         self.chart.setTitle(
-            f"{curves.label}: {curves.metric} of each day of the year, {first} - {last}"
+            f"{curves.label}: {curves.metric} at {sample} of the year, {first} - {last}"
         )
         self.axis_y.setTitleText(curves.metric)
 
-        days = curves.days
         for level in self.levels:
-            values = curves.curve(level)
+            x, y = curves.drawn(level)
             self.curve_series[percentile_label(level)].replace(
-                [
-                    QPointF(float(day), float(value))
-                    for day, value in zip(days, values)
-                    if np.isfinite(value)
-                ]
+                [QPointF(float(day), float(value)) for day, value in zip(x, y)]
             )
 
         if curves.metric == WORKABILITY_METRIC:
@@ -297,9 +304,10 @@ class DailyChartDialog(QDialog):
             self.axis_y.setRange(0.0, top)
             self.axis_y.setTickCount(ticks)
         self.hint_label.setText(
-            "Each curve is one percentile over the years a day collected: "
-            f"{curves.source}. 29 February is left out - the model's year has "
-            f"{DAY_COUNT} days."
+            "Each curve is one percentile over the years a point collected: "
+            f"{curves.source}. The points are the ones the monthly analysis "
+            f"reports ({sample}), and 29 February is left out - the model's year "
+            f"has {DAY_COUNT} days."
         )
 
     def _sync_scopes(self) -> None:

@@ -64,13 +64,20 @@ DEFAULT_RUNS_PER_DAY = 1
 #: Timestep of a run: one hour, the interval a record is usually read on.
 DEFAULT_STEP_MINUTES = MINUTES_PER_DAY // 24
 
-#: Headers of the monthly diagnostics of one operation, in the order the tab prints
-#: them (the export writes them too, so the file and the table cannot drift apart).
+#: Points a month the monthly analysis samples: one up to twenty a month.
+MIN_POINTS_PER_MONTH = 1
+MAX_POINTS_PER_MONTH = 20
+
+#: Points a month the tab proposes: the first day of each third of a month.
+DEFAULT_POINTS_PER_MONTH = 3
+
+#: Headers of the monthly analysis, in the order the tab prints them (the export
+#: writes them too, so the file and the table cannot drift apart).
 MONTHLY_HEADERS = (
     "Month",
-    "Workability",
-    "Mean waiting (h)",
-    "SD waiting (h)",
+    "Downtime (h)",
+    "Window Waiting (h)",
+    "Workability (%)",
 )
 
 
@@ -84,13 +91,18 @@ class LinkedModelError(ValueError):
 
 @dataclass
 class SimulationSettings:
-    """What one simulation simulates and how often it starts.
+    """What one simulation simulates, and how finely its analysis samples it.
 
     The four controls a run is made with, in one place: the duration in years,
     the timestep in minutes, whether the operations are linked (section 6.3) and
     how many runs a day the start-date sweep computes. The Downtime tab holds one
     of these, the Simulation menu's settings dialog edits it and *Run Simulation*
     runs it, so the tab, the dialog and the menu cannot drift apart.
+
+    ``points_per_month`` is the one choice here that is not part of the run: the
+    sweep always computes every day of the year, and the monthly analysis then
+    reports this many days of each month. It re-reads a run that is already in
+    memory, so it never makes one out of date.
     """
 
     #: Simulated years per run, which is also the number of samples.
@@ -101,6 +113,8 @@ class SimulationSettings:
     linked: bool = True
     #: Runs a day of the start-date sweep: 1 (00:00) ... 24 (one every hour).
     runs_per_day: int = DEFAULT_RUNS_PER_DAY
+    #: Days of each month the monthly analysis reports: 1 ... 20.
+    points_per_month: int = DEFAULT_POINTS_PER_MONTH
 
 
 def supported_step(minutes: float) -> int:
@@ -789,26 +803,51 @@ def downtime_frame(table: DowntimeTable) -> pd.DataFrame:
     )
 
 
-def monthly_frame(workability, waiting_mean, waiting_sd) -> pd.DataFrame:
-    """The monthly diagnostics of one operation as a DataFrame, ready for a CSV.
+def monthly_frame(downtime, waiting, workability, points) -> pd.DataFrame:
+    """The monthly analysis as a DataFrame, ready to be written as a CSV file.
 
-    Twelve rows, one per calendar month, under the tab's own four headers (they
-    are :data:`MONTHLY_HEADERS`, so the file and the table cannot drift apart).
-    The three columns hold the numbers the table prints - the workability as the
-    share it reports, to three decimals, and the two waiting columns in hours, to
-    two - written as numbers and not as text: a diagnostic CSV is there to be
-    summed and plotted, and rounding keeps every digit the screen shows without
-    turning the column into strings. The month is spelled out (``April``, not the
-    table's ``Apr``): a narrow column abbreviates, a data file outlives it.
+    One row per **point** of the analysis: ``points`` is the twelve tuples of days
+    :func:`~app.analysis.daily.month_points` returns, so the frame has ``12 * n``
+    rows - one per day the table samples - and the three value arrays are the
+    ``(12, n)`` grids in the same order. Every number is the percentile across
+    the years of that one day, not a mean over the month.
 
-    ``waiting_mean`` and ``waiting_sd`` are hours: the core counts waiting time in
-    timesteps, so the caller scales them by the length of a step.
+    The columns are :data:`MONTHLY_HEADERS`, the tab's own four headers, so the
+    file and the table cannot drift apart. The three numbers are written as
+    numbers and not as text - a diagnostic CSV is there to be summed and plotted
+    - to two decimals, which is every digit the screen shows: the downtime and
+    the window waiting time in hours, the workability in **percent**, as its
+    header says. A point no year answered is written empty rather than as a zero.
+    The month is spelled out (``3 April``, and not a bare ``Apr``): a narrow
+    column abbreviates, a data file outlives it.
+
+    ``waiting`` and ``downtime`` are hours: the core counts waiting time in
+    timesteps, so the caller scales it by the length of a step.
     """
+    months = [
+        date_label(number, day)
+        for number, days in enumerate(points, start=1)
+        for day in days
+    ]
+    columns = [np.asarray(values, dtype=float).ravel() for values in
+               (downtime, waiting, workability)]
+    if any(values.size != len(months) for values in columns):
+        raise ValueError(
+            f"the monthly grids must hold {len(months)} point(s), got "
+            f"{[values.size for values in columns]}"
+        )
+
+    def rounded(values) -> list:
+        return [
+            round(float(value), 2) if np.isfinite(value) else None
+            for value in values
+        ]
+
     return pd.DataFrame(
         {
-            MONTHLY_HEADERS[0]: list(MONTH_NAMES),
-            MONTHLY_HEADERS[1]: [round(float(value), 3) for value in workability],
-            MONTHLY_HEADERS[2]: [round(float(value), 2) for value in waiting_mean],
-            MONTHLY_HEADERS[3]: [round(float(value), 2) for value in waiting_sd],
+            MONTHLY_HEADERS[0]: months,
+            MONTHLY_HEADERS[1]: rounded(columns[0]),
+            MONTHLY_HEADERS[2]: rounded(columns[1]),
+            MONTHLY_HEADERS[3]: rounded(columns[2]),
         }
     )

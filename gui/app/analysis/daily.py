@@ -1,10 +1,10 @@
-"""Daily curves of the downtime tab's diagnostics: one value per day, six percentiles.
+"""Daily curves of the downtime tab: one value per point, six percentiles.
 
-The monthly diagnostics of the downtime tab say what a month looks like on
-average. This module answers the finer question those numbers raise - *what does
-a single day look like, and how much does it differ from year to year?* - for the
-three quantities the tab reports, and always as the P25, P50, P60, P70, P80 and
-P90 of the values one day collected:
+The monthly analysis of the downtime tab reports one number per point of a month.
+This module answers the finer question those numbers raise - *what does a single
+day look like, and how much does it differ from year to year?* - for the three
+quantities the tab reports, and always as the P25, P50, P60, P70, P80 and P90 of
+the values one day collected:
 
 * **Downtime (h)** is the model's own answer, so it comes from the runs of the
   tab's sweep (:func:`sweep_grid`): the run of one hour is picked out of every
@@ -15,8 +15,13 @@ P90 of the values one day collected:
   number of hours the operation had to wait for a workable window, or the share
   of that day's samples on which it could work, and a day's percentiles are
   those of the years of the record. They are the daily form of the monthly
-  diagnostics' two columns, measured on the hindcast rather than on a simulated
-  year, because the model reports no daily resolution.
+  analysis' two hindcast columns, measured on the hindcast rather than on a
+  simulated year, because the model reports no daily resolution.
+
+The days themselves are chosen by :func:`month_points`: every month is cut into
+equal parts and the first day of each part stands for it, so the graph and the
+table above it describe the same points - three a month are thirty-six a year,
+and ``None`` draws all 365.
 
 Both grids are ``(day, year)`` arrays: one row per day of the model's year - the
 365 the core simulates, so 29 February is left out - and one column per year that
@@ -24,6 +29,10 @@ supplied a value, ``NaN`` where a year supplied nothing. Keeping the years apart
 is the whole point: a percentile of a day needs more than one number, and
 averaging a day over the years first would leave the six curves on top of each
 other.
+
+The curves themselves travel in a project file (:meth:`DailyCurves.to_dict`), as
+the points they are drawn on and one row of six numbers per point, so a reopened
+project draws the picture it was saved with while the grids stay behind.
 """
 from __future__ import annotations
 
@@ -32,13 +41,18 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .linked import MONTH_LENGTHS, MONTH_NAMES
+from .linked import (
+    MAX_POINTS_PER_MONTH,
+    MIN_POINTS_PER_MONTH,
+    MONTH_LENGTHS,
+    MONTH_NAMES,
+)
 
 #: The percentiles the daily graph draws, in the order it lists them.
 DAILY_PERCENTILES: tuple[float, ...] = (25.0, 50.0, 60.0, 70.0, 80.0, 90.0)
 
 #: What the graph can describe: the model's downtime, or the record's own two
-#: diagnostics - the same two the monthly frame below the table reports.
+#: diagnostics - the same two the monthly analysis' last columns report.
 DOWNTIME_METRIC = "Downtime (h)"
 WAITING_METRIC = "Window waiting (h)"
 WORKABILITY_METRIC = "Workability (%)"
@@ -74,6 +88,43 @@ MONTH_LAST_DAYS: tuple[int, ...] = tuple(
 def percentile_label(level: float) -> str:
     """``50.0`` -> ``"P50"``: a percentile the way the tab's summary names it."""
     return f"P{level:g}"
+
+
+def month_points(points_per_month: int) -> tuple[tuple[int, ...], ...]:
+    """``((1, 11, 21), (1, 10, 19), ...)``: the days each month is sampled on.
+
+    The month is cut into ``points_per_month`` equal parts and the **first day of
+    each part** is the point that stands for it - the rule the start-date sweep
+    follows for the hours of a day (:func:`~app.analysis.linked.sweep_hours`), so
+    three points a month are the 1st, 11th and 21st of a 31-day month and the
+    1st, 10th and 19th of February. Twelve tuples, January first, each of
+    ``points_per_month`` days. Raises :class:`ValueError` outside
+    :data:`~app.analysis.linked.MIN_POINTS_PER_MONTH` ... its ``MAX``.
+    """
+    count = int(points_per_month)
+    if not MIN_POINTS_PER_MONTH <= count <= MAX_POINTS_PER_MONTH:
+        raise ValueError(
+            f"points_per_month must be {MIN_POINTS_PER_MONTH} ... "
+            f"{MAX_POINTS_PER_MONTH}, got {points_per_month}"
+        )
+    return tuple(
+        tuple(1 + part * length // count for part in range(count))
+        for length in MONTH_LENGTHS
+    )
+
+
+def points_of_year(points_per_month: int) -> tuple[int, ...]:
+    """The days of the model's year (1 ... 365) a monthly analysis samples.
+
+    The twelve tuples of :func:`month_points` counted as days of the year, in
+    calendar order: three points a month are 36 days, two are 24, and the first
+    day of the year is always one of them.
+    """
+    return tuple(
+        MONTH_FIRST_DAYS[number - 1] + day - 1
+        for number, days in enumerate(month_points(points_per_month), start=1)
+        for day in days
+    )
 
 
 def month_ticks() -> tuple[tuple[str, int], ...]:
@@ -141,9 +192,10 @@ def waiting_steps(workable) -> np.ndarray:
     """Steps since the operation last could work, ``0`` on a step where it can.
 
     The same quantity the model accumulates while it walks an operation (the
-    ``waiting`` of the core's loop) and the monthly diagnostics average: a run of
-    unworkable steps counts 1, 2, 3, ... and a workable step puts it back to 0. A
-    record that starts unworkable counts from the first sample, as the model does.
+    ``waiting`` of the core's loop) and the monthly analysis averages per day: a
+    run of unworkable steps counts 1, 2, 3, ... and a workable step puts it back
+    to 0. A record that starts unworkable counts from the first sample, as the
+    model does.
     """
     mask = np.asarray(workable, dtype=bool)
     index = np.arange(mask.size, dtype=np.int64)
@@ -215,13 +267,23 @@ def sweep_grid(runs, hour: int, samples) -> np.ndarray:
 
 @dataclass(frozen=True)
 class DailyCurves:
-    """Six percentile curves of one metric, one point per day of the year."""
+    """Percentile curves of one metric, one point per day of the year (or per point).
+
+    ``points`` is where the curves are drawn: every day of the model's year when
+    ``points_per_month`` is ``None``, or the days of
+    :func:`points_of_year` when the analysis reports a fixed number of points a
+    month - the same points, in the same order, as the monthly table above it.
+    """
 
     metric: str
     label: str
     levels: tuple[float, ...]
     values: np.ndarray  # (365, len(levels)): NaN where no day had a value
     source: str  # one phrase: where the numbers come from, for the window's hint
+    #: Days a month the curves sample, or ``None`` for every day of the year.
+    points_per_month: int | None = None
+    #: The days of the year (1 ... 365) the curves carry a point on.
+    points: tuple[int, ...] = ()
 
     @property
     def unit(self) -> str:
@@ -237,11 +299,146 @@ class DailyCurves:
         """The values of one percentile, in the order of the days."""
         return np.asarray(self.values[:, self.levels.index(float(level))], dtype=float)
 
+    def drawn(self, level: float) -> tuple[np.ndarray, np.ndarray]:
+        """``(x, y)`` of one percentile, one pair per point that has an answer.
+
+        The days a point had no answer for are left out rather than drawn as a
+        zero, which is what the graph's ``QLineSeries`` needs.
+        """
+        x = np.asarray([day - 1 for day in self.points], dtype=float)
+        y = self.curve(level)[x.astype(int)] if x.size else x
+        keep = np.isfinite(y)
+        return x[keep], y[keep]
+
     def maximum(self) -> float:
         """The largest finite value of any curve (``0`` when there is none)."""
         finite = np.asarray(self.values, dtype=float)
         finite = finite[np.isfinite(finite)]
         return float(finite.max()) if finite.size else 0.0
+
+    # -- the file ------------------------------------------------------------
+
+    def to_dict(self) -> dict:
+        """The curves as plain JSON - the shape :meth:`from_dict` reads back.
+
+        Written are the points the curves are drawn on and one row of
+        ``len(levels)`` numbers per point; the rest of the year is empty by
+        construction, since ``points_per_month`` names the same days the monthly
+        table reports. A point no year answered stays ``null``, the only spelling
+        JSON has for a missing number - the same rule the monthly analysis
+        follows, so one strict reader opens both. This is what lets *Show graph*
+        open on a reopened project: the six percentiles of a point need the
+        ``(day, year)`` grids, and the grids stay behind.
+        """
+        return {
+            "metric": self.metric,
+            "label": self.label,
+            "levels": [float(level) for level in self.levels],
+            "points_per_month": self.points_per_month,
+            "source": self.source,
+            "values": [
+                [
+                    float(value) if np.isfinite(value) else None
+                    for value in self.values[day - 1]
+                ]
+                for day in self.points
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data) -> "DailyCurves":
+        """Read the curves :meth:`to_dict` wrote, or raise :class:`ValueError`.
+
+        What a project file carries has to be drawable exactly as it stands: the
+        six levels the window has a series for, the metric its y axis is titled
+        with, and one row of six numbers per point of the resolution it records.
+        Anything else is refused rather than half-drawn - a curve missing a
+        point would join two days a month apart.
+        """
+        if not isinstance(data, dict):
+            raise ValueError("the daily curves are not an object")
+        metric = data.get("metric")
+        if metric not in METRICS:
+            raise ValueError(f"the metric must be one of {METRICS}, got {metric!r}")
+        try:
+            levels = tuple(float(level) for level in data["levels"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"the levels must be {DAILY_PERCENTILES}") from None
+        if levels != DAILY_PERCENTILES:
+            raise ValueError(f"the levels must be {DAILY_PERCENTILES}, got {levels}")
+        count = data.get("points_per_month")
+        if count is not None:
+            try:
+                count = int(count)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"points_per_month must be a number, got {count!r}"
+                ) from None
+            if not MIN_POINTS_PER_MONTH <= count <= MAX_POINTS_PER_MONTH:
+                raise ValueError(
+                    f"points_per_month must be {MIN_POINTS_PER_MONTH} ... "
+                    f"{MAX_POINTS_PER_MONTH}, got {count}"
+                )
+        points = (
+            tuple(range(1, DAY_COUNT + 1)) if count is None else points_of_year(count)
+        )
+        rows = data.get("values")
+        if not isinstance(rows, list) or len(rows) != len(points):
+            raise ValueError(f"the values must hold one row per point ({len(points)})")
+        values = np.full((DAY_COUNT, len(levels)), np.nan)
+        for row, cells in enumerate(rows):
+            if not isinstance(cells, list) or len(cells) != len(levels):
+                raise ValueError(f"point {points[row]} must hold {len(levels)} value(s)")
+            for column, cell in enumerate(cells):
+                if cell is None:
+                    continue
+                try:
+                    values[points[row] - 1, column] = float(cell)
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"point {points[row]} holds {cell!r}, which is not a number"
+                    ) from None
+        return cls(
+            metric=metric,
+            label=str(data.get("label") or PROJECT_LABEL),
+            levels=levels,
+            values=values,
+            source=str(data.get("source") or ""),
+            points_per_month=count,
+            points=points,
+        )
+
+
+def _percentile_rows(grid: np.ndarray, days, levels) -> np.ndarray:
+    """``(len(days), len(levels))``: the percentiles of each chosen day's years.
+
+    The one pass both the daily curves and the monthly analysis are made of: a
+    day's row holds one value per year (``NaN`` for a year that supplied
+    nothing), and the percentiles are taken across it, linearly interpolated
+    between two years where a level falls in between.
+    """
+    values = np.full((len(days), len(levels)), np.nan)
+    for row, day in enumerate(days):
+        sample = np.asarray(grid[int(day)], dtype=float)
+        sample = sample[np.isfinite(sample)]
+        if sample.size:
+            values[row] = np.percentile(sample, levels)
+    return values
+
+
+def monthly_points(grid: np.ndarray, level: float, points_per_month: int) -> np.ndarray:
+    """``(12, points)``: the percentile of every point of the monthly analysis.
+
+    ``grid`` is a ``(day, year)`` grid - the model's downtime or one of the
+    record's own two diagnostics - and ``level`` the percentile every point
+    reports (50 for P50). The twelve rows are the months, each holding the days
+    of :func:`month_points` in order, so the frame and the table of the monthly
+    analysis are this array flattened. ``NaN`` where no year answered the point.
+    """
+    points = month_points(points_per_month)
+    days = [day - 1 for day in points_of_year(points_per_month)]
+    values = _percentile_rows(grid, days, (float(level),))[:, 0]
+    return values.reshape(len(points), len(points[0]))
 
 
 def daily_curves(
@@ -250,6 +447,7 @@ def daily_curves(
     grid: np.ndarray,
     source: str,
     levels: tuple[float, ...] = DAILY_PERCENTILES,
+    points_per_month: int | None = None,
 ) -> DailyCurves:
     """Turn a ``(day, year)`` grid into the percentile curves of every day.
 
@@ -258,6 +456,10 @@ def daily_curves(
     stays ``NaN`` (it is left out of the drawing rather than drawn as a zero),
     and a day only one year covered has all six curves on that single value - the
     honest answer for a one-year record.
+
+    ``points_per_month`` narrows the curves to the points the monthly analysis
+    reports (:func:`points_of_year`); ``None`` draws every one of the 365 days,
+    which is what the tab shows before a number is chosen.
     """
     grid = np.asarray(grid, dtype=float)
     if grid.ndim != 2:
@@ -265,16 +467,21 @@ def daily_curves(
     if grid.shape[0] != DAY_COUNT:
         raise ValueError(f"grid must hold {DAY_COUNT} days, got {grid.shape[0]}")
     levels = tuple(float(level) for level in levels)
+    if points_per_month is None:
+        points = tuple(range(1, DAY_COUNT + 1))
+        count = None
+    else:
+        points = points_of_year(points_per_month)
+        count = int(points_per_month)
     values = np.full((DAY_COUNT, len(levels)), np.nan)
-    for day in range(DAY_COUNT):
-        row = grid[day]
-        row = row[np.isfinite(row)]
-        if row.size:
-            values[day] = np.percentile(row, levels)
+    selected = _percentile_rows(grid, [day - 1 for day in points], levels)
+    values[[day - 1 for day in points]] = selected
     return DailyCurves(
         metric=metric,
         label=label,
         levels=levels,
         values=values,
         source=source,
+        points_per_month=count,
+        points=points,
     )

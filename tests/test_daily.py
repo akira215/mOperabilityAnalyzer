@@ -12,6 +12,8 @@ percentile pass:
 
 Every test below uses a record small enough to count by hand.
 """
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -28,17 +30,26 @@ from app.analysis.daily import (
     UNITS,
     WAITING_METRIC,
     WORKABILITY_METRIC,
+    DailyCurves,
     calendar_days,
     calendar_year_codes,
     daily_curves,
     day_number,
+    month_points,
     month_ticks,
+    monthly_points,
     percentile_label,
+    points_of_year,
     record_grid,
     sweep_grid,
     waiting_steps,
 )
-from app.analysis.linked import MONTH_NAMES
+from app.analysis.linked import (
+    DEFAULT_POINTS_PER_MONTH,
+    MAX_POINTS_PER_MONTH,
+    MIN_POINTS_PER_MONTH,
+    MONTH_NAMES,
+)
 
 
 def _two_year_record() -> tuple[pd.DatetimeIndex, np.ndarray]:
@@ -86,6 +97,43 @@ def test_the_month_bands_end_on_the_last_day_of_each_month():
     # A band ends where the next one starts, and the first one starts on day 1.
     for last, following in zip(MONTH_LAST_DAYS[:-1], MONTH_FIRST_DAYS[1:]):
         assert last + 1 == following
+
+
+def test_a_month_is_cut_into_equal_parts_and_its_first_day_stands_for_one():
+    """``points_per_month`` samples the 1st of each part, as a sweep does a day."""
+    assert DEFAULT_POINTS_PER_MONTH == 3
+    assert month_points(1) == tuple((1,) for _ in range(12))
+    assert month_points(3)[0] == (1, 11, 21)  # 31 days in three parts
+    assert month_points(3)[1] == (1, 10, 19)  # February has 28
+    assert month_points(3)[3] == (1, 11, 21)  # April has 30: 1, 11, 21
+    # Twenty a month is the finest the form offers, and always the same count.
+    assert all(len(days) == MAX_POINTS_PER_MONTH for days in month_points(20))
+    # Twenty points of a 31-day month end on the 30th, and of February the 27th.
+    assert month_points(20)[0][-1] == 30
+    assert month_points(20)[1][-1] == 27
+    for count in range(MIN_POINTS_PER_MONTH, MAX_POINTS_PER_MONTH + 1):
+        days = month_points(count)
+        assert len(days) == 12
+        assert all(len(row) == count for row in days)
+        # A point never falls past the month it belongs to.
+        assert days[1][-1] <= 28 and days[0][-1] <= 31
+    with pytest.raises(ValueError):
+        month_points(0)
+    with pytest.raises(ValueError):
+        month_points(MAX_POINTS_PER_MONTH + 1)
+
+
+def test_the_points_of_a_year_are_the_days_of_the_months_in_order():
+    """The sampled days counted as day 1 ... 365, one per point of every month."""
+    year = points_of_year(1)
+    assert year == MONTH_FIRST_DAYS  # one point a month is the 1st of each
+    assert len(points_of_year(3)) == 36
+    assert len(points_of_year(12)) == 144
+    assert points_of_year(3)[:4] == (1, 11, 21, 32)
+    assert all(1 <= day <= DAY_COUNT for day in points_of_year(20))
+    # The days rise through the year and never repeat.
+    year = points_of_year(20)
+    assert list(year) == sorted(set(year))
 
 
 # -- the calendar -----------------------------------------------------------
@@ -234,3 +282,156 @@ def test_daily_curves_refuse_a_grid_that_is_not_a_year():
         daily_curves(DOWNTIME_METRIC, "x", np.zeros(DAY_COUNT), "y")
     with pytest.raises(ValueError):
         daily_curves(DOWNTIME_METRIC, "x", np.zeros((DAY_COUNT - 1, 2)), "y")
+
+
+# -- the points a month -----------------------------------------------------
+def test_monthly_points_percentiles_every_point_of_its_month():
+    """A ``(12, n)`` grid of one percentile per sampled day, NaN where empty."""
+    grid = np.full((DAY_COUNT, 2), np.nan)
+    # The first day of January works in one year out of two, its 11th in both.
+    day_one = month_points(3)[0][0]
+    grid[day_one - 1] = [0.0, 100.0]
+    grid[points_of_year(3)[1] - 1] = [40.0, 60.0]
+
+    values = monthly_points(grid, 50.0, 3)
+    assert values.shape == (12, 3)
+    assert values[0, 0] == pytest.approx(50.0)  # the two years' median
+    assert values[0, 1] == pytest.approx(50.0)
+    # A point no year covered has no answer, and is not smoothed into a zero.
+    assert np.isnan(values[0, 2])
+    assert np.isnan(values[1:]).all()
+
+    # Another percentile of the same point is another number, not another run.
+    top = monthly_points(grid, 90.0, 3)
+    assert top[0, 0] == pytest.approx(90.0)
+    assert top[0, 0] > values[0, 0]
+
+    # A coarser resolution reads fewer days, and the first of each month stays.
+    assert monthly_points(grid, 50.0, 1).shape == (12, 1)
+    assert monthly_points(grid, 50.0, 1)[0, 0] == pytest.approx(50.0)
+
+
+def test_daily_curves_of_a_fixed_number_of_points_a_month_keep_only_those_days():
+    """The graph and the monthly table describe the same days, and no others."""
+    grid = np.ones((DAY_COUNT, 1))
+    curves = daily_curves(
+        DOWNTIME_METRIC, "Full project", grid, "the test record", points_per_month=3
+    )
+    assert curves.points_per_month == 3
+    assert curves.points == points_of_year(3)
+    assert len(curves.points) == 36
+    # The x axis of the graph is those days, and every point carries a value.
+    x, y = curves.drawn(50.0)
+    np.testing.assert_allclose(x, np.asarray(points_of_year(3)) - 1.0)
+    np.testing.assert_allclose(y, np.ones(36))
+    # Every other day of the year has no point at all.
+    assert np.isfinite(curves.curve(50.0)[0])  # 1 January is a point
+    assert np.isnan(curves.curve(50.0)[1])  # 2 January is not
+
+    # Without a resolution the graph draws every one of the 365 days.
+    whole = daily_curves(DOWNTIME_METRIC, "Full project", grid, "the record")
+    assert whole.points_per_month is None
+    assert len(whole.points) == DAY_COUNT
+    assert np.isfinite(whole.curve(50.0)).all()
+
+
+# -- the curves in a project file -------------------------------------------
+def test_the_curves_round_trip_through_their_own_json():
+    """What a file keeps is the picture itself: the points and their six numbers."""
+    grid = np.full((DAY_COUNT, 2), np.nan)
+    grid[0] = [1.0, 3.0]  # 1 January: a band between two years
+    grid[points_of_year(3)[1] - 1] = [2.0, 2.0]  # 11 January: one shared value
+    curves = daily_curves(
+        DOWNTIME_METRIC, "Full project", grid, "the test record", points_per_month=3
+    )
+
+    block = curves.to_dict()
+    # Only the points are written, and a point no year answered is `null` - the
+    # only spelling JSON has for a missing number.
+    assert block["metric"] == DOWNTIME_METRIC
+    assert block["label"] == PROJECT_LABEL
+    assert block["levels"] == list(DAILY_PERCENTILES)
+    assert block["points_per_month"] == 3
+    assert block["source"] == "the test record"
+    assert len(block["values"]) == len(points_of_year(3)) == 36
+    january = np.percentile([1.0, 3.0], DAILY_PERCENTILES)
+    assert block["values"][0] == pytest.approx(list(january))
+    # A point only the two years agree on, and a point no year answered at all.
+    assert block["values"][1] == [2.0] * len(DAILY_PERCENTILES)
+    assert block["values"][2] == [None] * len(DAILY_PERCENTILES)
+    assert "NaN" not in json.dumps(block)
+
+    read = DailyCurves.from_dict(json.loads(json.dumps(block)))
+    assert read.metric == curves.metric
+    assert read.label == curves.label
+    assert read.source == curves.source
+    assert read.levels == curves.levels
+    assert read.points_per_month == curves.points_per_month
+    assert read.points == curves.points
+    # Every point that had an answer comes back, digit for digit, and the days
+    # between the points stay empty - the graph draws the same 36 points.
+    drawn = np.asarray([day - 1 for day in curves.points])
+    np.testing.assert_allclose(read.values[drawn], curves.values[drawn], equal_nan=True)
+    assert np.isnan(read.values[1, 0])  # 2 January is not a point
+    np.testing.assert_allclose(read.drawn(50.0)[1], curves.drawn(50.0)[1])
+    assert read.maximum() == pytest.approx(curves.maximum())
+    assert read.unit == curves.unit
+
+
+def test_the_whole_year_round_trips_without_a_resolution():
+    """``points_per_month = None`` is every day of the model's year, and no fewer."""
+    curves = daily_curves(
+        WORKABILITY_METRIC, "Export cable", np.full((DAY_COUNT, 1), 40.0), "the record"
+    )
+    block = curves.to_dict()
+    assert block["points_per_month"] is None
+    assert len(block["values"]) == DAY_COUNT
+    read = DailyCurves.from_dict(block)
+    assert read.points_per_month is None
+    assert read.points == tuple(range(1, DAY_COUNT + 1))
+    for level in DAILY_PERCENTILES:
+        assert read.curve(level)[0] == pytest.approx(40.0)
+        assert read.curve(level)[-1] == pytest.approx(40.0)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(
+            lambda block: block.update(metric="Pressure (hPa)"), id="unknown metric"
+        ),
+        pytest.param(
+            lambda block: block.update(levels=[25.0, 50.0]), id="other levels"
+        ),
+        pytest.param(
+            lambda block: block.update(points_per_month=0), id="no resolution"
+        ),
+        pytest.param(
+            lambda block: block.update(points_per_month=99), id="wide resolution"
+        ),
+        pytest.param(lambda block: block["values"].pop(), id="a point short"),
+        pytest.param(
+            lambda block: block["values"][3].pop(), id="a level short on one point"
+        ),
+        pytest.param(
+            lambda block: block["values"][3].__setitem__(0, "two"),
+            id="a word for a number",
+        ),
+        pytest.param(lambda block: block.pop("values"), id="no values"),
+    ],
+)
+def test_curves_that_are_not_drawable_are_refused(damage):
+    """A file's curves are read whole or not at all: half a curve joins two months."""
+    grid = np.ones((DAY_COUNT, 1))
+    block = daily_curves(
+        DOWNTIME_METRIC, "Full project", grid, "the record", points_per_month=3
+    ).to_dict()
+    damage(block)
+    with pytest.raises(ValueError):
+        DailyCurves.from_dict(block)
+
+
+def test_curves_that_are_not_an_object_are_refused():
+    for block in (None, [], "curves", 3):
+        with pytest.raises(ValueError):
+            DailyCurves.from_dict(block)
