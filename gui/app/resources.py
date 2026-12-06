@@ -17,6 +17,12 @@ holding every size is what Qt needs to pick the right bitmap for a title bar
 :func:`install_app_icon` adds the per-platform identity on top: the desktop file
 name on Linux and an AppUserModelID on Windows, without which the task bar would
 show a generic (or Python's) icon.
+
+The module also holds what the *Help* menu points at, because both are identity:
+:data:`REPOSITORY_URL` and :data:`LATEST_RELEASE_URL` (the two links out) and
+:func:`licence_path`, which finds the ``LICENSE`` file the build ships - at the
+root of a checkout, beside a packaged bundle, or wherever ``MARINE_LICENSE_FILE``
+says, since a release stages the licence next to the application, not inside it.
 """
 from __future__ import annotations
 
@@ -57,6 +63,15 @@ MASTER_ARTWORK = "marine_operability.png"
 WINDOWS_ICON = Path("icons") / "app.ico"
 MACOS_ICON = Path("icons") / "app.icns"
 LINUX_DESKTOP_ENTRY = Path("icons") / "linux" / f"{APP_ID}.desktop"
+
+#: Where the project lives, opened by *Help > GitHub repository*.
+REPOSITORY_URL = "https://github.com/akira215/mOperabilityAnalyzer"
+
+#: The latest published release, opened by *Help > Check for updates*.
+LATEST_RELEASE_URL = f"{REPOSITORY_URL}/releases/latest"
+
+#: Name of the licence file shipped at the root of the repository / the archive.
+LICENCE_FILE = "LICENSE"
 
 
 def _candidates() -> list[Path]:
@@ -99,6 +114,47 @@ def resource_dir() -> Path:
 def resource_path(*parts: str) -> Path:
     """Path of a resource, e.g. ``resource_path("icons", "app.ico")``."""
     return resource_dir().joinpath(*parts)
+
+
+def _licence_candidates() -> list[Path]:
+    """Places the ``LICENSE`` file may live, most specific first.
+
+    A release does not put the licence inside the frozen application: the
+    staging step copies it *beside* the bundle, so a onedir build has it one
+    level above ``sys.executable`` and a one-file build right next to it. From a
+    checkout it is at the root of the repository, three levels above this file.
+    """
+    candidates: list[Path] = []
+    override = os.environ.get("MARINE_LICENSE_FILE")
+    if override:
+        candidates.append(Path(override))
+    bundle = getattr(sys, "_MEIPASS", None)  # PyInstaller unpack directory
+    if bundle:
+        candidates.append(Path(bundle) / LICENCE_FILE)
+    executable = Path(sys.executable).resolve()
+    candidates.extend(parent / LICENCE_FILE for parent in executable.parents[:4])
+    here = Path(__file__).resolve()
+    # .../gui/app/resources.py -> gui/app, gui, <repo root>, ...
+    candidates.extend(parent / LICENCE_FILE for parent in here.parents[:3])
+    candidates.append(Path.cwd() / LICENCE_FILE)
+    return candidates
+
+
+def licence_path() -> Path | None:
+    """Absolute path of the ``LICENSE`` file, or ``None`` when it is missing.
+
+    A source checkout has it at the root of the repository, a packaged build
+    beside the bundle, and ``MARINE_LICENSE_FILE`` names it outright when the
+    application was relocated. ``None`` lets the *Licence* dialog say the file
+    was not shipped instead of showing an empty box.
+    """
+    for candidate in _licence_candidates():
+        try:
+            if candidate.is_file():
+                return candidate.resolve()
+        except OSError:  # pragma: no cover - unreadable mount / permissions
+            continue
+    return None
 
 
 def icon_sizes() -> list[QSize]:

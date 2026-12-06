@@ -17,6 +17,7 @@ from PySide6.QtGui import QContextMenuEvent, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QGroupBox,
     QHeaderView,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
+from app import __version__
 from app.analysis import daily
 from app.analysis.exceedance import monthly_exceedance
 from app.analysis.linked import SimulationSettings, year_days
@@ -37,7 +39,19 @@ from app.models.metocean import (
     find_gaps,
     read_head_lines,
 )
+from app.resources import (
+    APP_NAME,
+    LATEST_RELEASE_URL,
+    REPOSITORY_URL,
+    licence_path,
+)
 from app.views import daily_chart, downtime_chart
+from app.views.about_dialog import (
+    AUTHOR,
+    PURPOSE_PARAGRAPHS,
+    AboutDialog,
+    purpose_summary,
+)
 from app.views.activity_dialog import ActivityDialog
 from app.views.csv_layout_dialog import CsvLayoutDialog
 from app.views.exceedance_chart import (
@@ -84,6 +98,7 @@ from app.views.hstp_table_model import (
     TP_CAPTION_ROLE,
 )
 from app.views.hstp_view import HsTpHeader, TotalRuleDelegate
+from app.views.licence_dialog import LicenceDialog
 from app.views.main_window import MainWindow
 from app.views.sequence_model import GRID_COLUMN
 from app.views.task_detail import HsTpDialog
@@ -125,13 +140,14 @@ def test_metocean_menu_mirrors_the_file_actions(qapp, tmp_path):
     window = MainWindow()
     view = window.import_view
     # The new menu sits right after File, with its three items in that order, and
-    # the Settings menu closes the bar.
+    # the Help menu closes the bar.
     assert [action.text() for action in window.menuBar().actions()] == [
         "&File",
         "&Metocean data",
         "&Activities",
         "&Simulation",
         "&Settings",
+        "&Help",
     ]
     metocean_menu = window.menuBar().actions()[1].menu()
     assert [action.text() for action in metocean_menu.actions()] == [
@@ -2450,8 +2466,8 @@ def test_the_settings_menu_applies_the_chosen_palette_on_ok(qapp, tmp_path, monk
     exceedance = _load_two_months(window, tmp_path)
     hstp = window.hstp_view
 
-    assert [action.text() for action in window.menuBar().actions()][-1] == "&Settings"
-    settings = window.menuBar().actions()[4].menu()
+    assert [action.text() for action in window.menuBar().actions()][-2] == "&Settings"
+    settings = window.menuBar().actions()[-2].menu()
     assert [action.text() for action in settings.actions()] == ["&Heatmap..."]
     heatmap_action = settings.actions()[0]
     assert heatmap_action.statusTip()
@@ -2709,6 +2725,7 @@ def test_the_simulation_menu_sits_beside_activities(qapp, monkeypatch):
         "&Activities",
         "&Simulation",
         "&Settings",
+        "&Help",
     ]
     simulation = window.menuBar().actions()[3].menu()
     assert [action.text() for action in simulation.actions()] == [
@@ -4242,4 +4259,159 @@ def test_an_all_negative_record_keeps_one_sample(qapp, tmp_path):
     )
     assert view.preview_model.rowCount() == 3
     assert not view._excluded_rows
+    window.close()
+
+
+# -- the Help menu: the application about itself, and the two links out --------
+
+
+def test_the_help_menu_closes_the_bar(qapp):
+    """*Help* sits after *Settings*, with the four items a user may need."""
+    window = MainWindow()
+    assert [action.text() for action in window.menuBar().actions()][-1] == "&Help"
+    help_menu = window.menuBar().actions()[-1].menu()
+    assert [action.text() for action in help_menu.actions()] == [
+        "&About",
+        "&Licence",
+        "GitHub &repository",
+        "Check for &updates",
+    ]
+    about, licence, repository, updates = help_menu.actions()
+    for action in (about, licence, repository, updates):
+        assert action.statusTip()  # the menu bar says what each item does
+        # Nothing here reads the record, the plan or the run: no greyed item.
+        assert action.isEnabled() is True
+    assert window.about_action is about
+    assert window.licence_action is licence
+    assert window.repository_action is repository
+    assert window.update_action is updates
+    # The two links name the address they open, so the item explains itself.
+    assert REPOSITORY_URL in repository.statusTip()
+    assert LATEST_RELEASE_URL in updates.statusTip()
+    window.close()
+
+
+def test_the_about_box_names_the_version_and_the_work(qapp):
+    """*Help > About*: the name, the version, the author and what it is for."""
+    dialog = AboutDialog()
+    assert dialog.windowTitle() == f"About {APP_NAME}"
+    assert dialog.name_label.text() == APP_NAME
+    assert dialog.version_label.text() == f"Version {__version__}"
+    assert dialog.author_label.text() == f"Author: {AUTHOR}"
+
+    # The three identity lines stand under the icon in that order - name, the
+    # version this copy runs, then who publishes it.
+    header = dialog.layout().itemAt(0).layout()
+    identity = header.itemAt(1).layout()
+    assert [identity.itemAt(index).widget().text() for index in range(3)] == [
+        APP_NAME,
+        f"Version {__version__}",
+        f"Author: {AUTHOR}",
+    ]
+
+    # The summary is prose in paragraphs, one paragraph per subject.
+    assert len(PURPOSE_PARAGRAPHS) >= 4
+    for paragraph in PURPOSE_PARAGRAPHS:
+        assert len(paragraph.split()) >= 20, paragraph
+    text = dialog.summary.toPlainText()
+    assert text == purpose_summary()
+    assert text.count("\n\n") == len(PURPOSE_PARAGRAPHS) - 1  # blank lines between
+    # ...and short enough to be read: the brief allows at most 150 lines.
+    assert 0 < len(text.splitlines()) <= 150
+    assert "GNU General Public License" in text  # what it may be used for
+    assert "Markov" in text  # how the downtime is computed
+
+    # A read-only page with one way out: nothing to fill in, nothing to choose.
+    assert dialog.summary.isReadOnly() is True
+    buttons = dialog.findChildren(QDialogButtonBox)
+    assert len(buttons) == 1
+    assert [button.text() for button in buttons[0].buttons()] == ["Close"]
+    dialog.deleteLater()
+
+
+def test_the_licence_box_shows_the_file_that_ships(qapp):
+    """*Help > Licence*: the ``LICENSE`` text itself, read from the file."""
+    dialog = LicenceDialog()
+    path = licence_path()
+    assert path is not None and path.name == "LICENSE"
+    assert dialog.source_path == path
+    # Where this machine keeps the file is not on screen: the reader gets the
+    # terms, not a folder name.
+    assert str(path) not in dialog.path_label.text()
+    assert dialog.path_label.isVisibleTo(dialog) is False
+
+    text = dialog.viewer.toPlainText()
+    assert text.lstrip().startswith("GNU GENERAL PUBLIC LICENSE")
+    assert "Version 3" in text
+    assert dialog.viewer.isReadOnly() is True
+    # The same words as the file, character for character: nothing is retyped.
+    assert text == path.read_text(encoding="utf-8", errors="replace")
+    dialog.deleteLater()
+
+
+def test_a_missing_licence_file_says_so(qapp, monkeypatch):
+    """A copy that lost the file explains itself instead of showing nothing."""
+    monkeypatch.setattr("app.views.licence_dialog.licence_path", lambda: None)
+    dialog = LicenceDialog()
+    assert dialog.source_path is None
+    assert dialog.viewer.toPlainText() == ""
+    assert "was not found" in dialog.intro_label.text()
+    # ...and where it looked, which is the one case the hint helps.
+    assert "Searched for LICENSE" in dialog.path_label.text()
+    assert dialog.path_label.isVisibleTo(dialog) is True
+    dialog.deleteLater()
+
+
+def test_the_two_help_dialogs_open_over_the_window(qapp, monkeypatch):
+    """*About* and *Licence* are the window's dialogs, shown and then dropped."""
+    window = MainWindow()
+    calls = []
+
+    class _StubDialog:
+        def __init__(self, parent=None):
+            calls.append(("built", parent))
+
+        def exec(self):
+            calls.append("shown")
+
+        def deleteLater(self):
+            calls.append("dropped")
+
+    monkeypatch.setattr("app.views.main_window.AboutDialog", _StubDialog)
+    window.about_action.trigger()
+    assert calls == [("built", window), "shown", "dropped"]
+
+    monkeypatch.setattr("app.views.main_window.LicenceDialog", _StubDialog)
+    window.licence_action.trigger()
+    assert calls[3:] == [("built", window), "shown", "dropped"]
+    window.close()
+
+
+def test_the_two_help_links_open_the_project_and_its_releases(qapp, monkeypatch):
+    """The items that leave the application, and what the user is told."""
+    window = MainWindow()
+    opened = []
+    monkeypatch.setattr(
+        "app.views.main_window._open_url", lambda url: opened.append(url) or True
+    )
+
+    window.repository_action.trigger()
+    assert opened == [REPOSITORY_URL]
+    assert window.statusBar().currentMessage() == (
+        f"Opened the project page: {REPOSITORY_URL}"
+    )
+
+    window.update_action.trigger()
+    assert opened == [REPOSITORY_URL, LATEST_RELEASE_URL]
+    assert window.statusBar().currentMessage() == (
+        f"Opened the latest release page: {LATEST_RELEASE_URL}"
+    )
+
+    # A machine with no browser is told the address instead of nothing at all.
+    monkeypatch.setattr("app.views.main_window._open_url", lambda url: False)
+    assert window.check_for_updates() is False
+    assert window.statusBar().currentMessage() == (
+        f"Could not open the latest release page - visit {LATEST_RELEASE_URL} "
+        "in a browser."
+    )
     window.close()

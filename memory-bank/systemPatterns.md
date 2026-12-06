@@ -62,14 +62,12 @@ Layered, with the heavy computation isolated from the UI:
   `QAbstractTableModels` over numpy arrays - cost per *visible* cell, look and weight from model roles
   (never per-cell styling), so a test can assert the appearance; look lives in `range_table` / `heat`.
 - **One heat map palette, chosen in `&Settings`**: `views/heat.py` owns the frozen `HeatPalette`
-  (`key`, `name`, `kind`, `stops`), `SEQUENTIAL_PALETTES` (7; Ocean keeps the original `#1f77b4` as a
-  one-stop flat hue) and `DIVERGING_PALETTES` (6), plus `palette_colour()` (clamped linear RGB
-  interpolation between stops), `heat_fraction()`, `heat_alpha()` and `heat_colour(value, maximum,
-  palette)`. The square-root alpha ramp (max 190) is palette-independent, so a palette changes the hue
-  only; `HeatTintMixin.set_heat_palette` / `HeatScale.set_heat_palette` repaint `BackgroundRole` (no
-  model reset), `heatmap_colors_dialog.py` previews each ramp as a swatch painted on `Base`, and
+  (`key`, `name`, `kind`, `stops`), `SEQUENTIAL_PALETTES` (7; Ocean keeps the original `#1f77b4`) and
+  `DIVERGING_PALETTES` (6), plus `palette_colour()` / `heat_fraction()` / `heat_alpha()` /
+  `heat_colour(value, maximum, palette)`; the square-root alpha ramp (max 190) is palette-independent,
+  so a palette changes the hue only, and `set_heat_palette` repaints `BackgroundRole` (no reset).
   `MainWindow.set_heatmap_palette` pushes the accepted palette to both views - *OK* only, session
-  state (a `.mopr` file does not carry it).
+  state (a `.mopr` file does not carry it). Detail: `uiPatterns.md`.
 - **One CSV writer**: `save_series_csv` / `hstp_frame` / `exceedance_frame` / `downtime_frame` /
   `monthly_frame` go through `write_csv_frame` (UTF-8, no index, `OSError` -> `MetoceanFormatError`).
 - **One band convention for every table**: edges from 0 by the step to the first edge at or above the
@@ -93,46 +91,46 @@ Layered, with the heavy computation isolated from the UI:
 - **A file that is opened brings its tab to the front**: `ActivityView.sequenceOpened` is emitted by
   `_open_plan()` **only** - after `set_sequence()` filled the three views, and only when a path was read
   - so a cancelled dialog, a refused file or a restored project leaves the page alone (`set_project`
-  still lands on tab 1); `MainWindow._show_activity_tab` answers it, as do both Simulation slots.
-  `ImportView.recordShown` is the same rule for the **Metocean data** menu: emitted by the three
-  wrappers only (`import_data` / `choose_layout` after `_browse` / `_on_choose_layout` / `_load` report
-  a record was built, `save_table` once `_save_table` wrote a file), never by a rebind, a gap fill, a
-  resample or `set_series`; `MainWindow._show_metocean_tab` answers it.
+  still lands on tab 1); `MainWindow._show_activity_tab` answers it, as do both Simulation slots. The
+  same rule for the **Metocean data** menu is `ImportView.recordShown`: emitted by the three wrappers
+  only, never by a rebind, a gap fill, a resample or `set_series` (`MainWindow._show_metocean_tab`).
 - **The file verbs and the run verbs live in the menu bar, the edits in the tabs**: `&Metocean data`
-  and `&Activities` (both right after `&File`) wrap the private handlers of the two document tabs
-  (`import_data` / `choose_layout` / `save_table`, `open_sequence` / `save_sequence`), so neither tab
-  carries a file button and `import_view.path_edit` is **read-only**; `&Simulation` holds *Settings...*
-  (`DowntimeView.settings`, the single answer to "what would a run be") and *Run Simulation*, whose
-  enable state `_sync_simulation_actions` owns on `seriesLoaded` and `sequenceChanged`. Detail:
-  `uiPatterns.md`.
+  and `&Activities` (both right after `&File`) wrap the private handlers of the two document tabs, so
+  neither tab carries a file button and `import_view.path_edit` is **read-only**; `&Simulation` holds
+  *Settings...* (`DowntimeView.settings`, the single answer to "what would a run be") and *Run
+  Simulation*, whose enable state `_sync_simulation_actions` owns. Detail: `uiPatterns.md`.
 - **The run's settings are one dataclass edited through one dialog**: `DowntimeView.settings` is a
   `SimulationSettings` (`linked.py`: years, step_minutes, linked, runs_per_day) and
-  `edit_simulation_settings()` edits it through `SimulationSettingsDialog` (accepted writes it back,
-  cancelled changes nothing); `set_inputs` / `set_run` fill the step from the record's interval and the
-  whole block from a project file. Both menu slots switch to `downtime_view` first - that is the page
-  the run shows on.
+  `edit_simulation_settings()` edits it through `SimulationSettingsDialog` (accepted writes it back);
+  `set_inputs` / `set_run` fill the step from the record's interval and the block from a project file,
+  and both menu slots switch to `downtime_view` first - that is the page the run shows on.
 - **A run stays on screen, and a strip above the table says what moved** (`analysis/staleness.py`):
   `RunSnapshot` (a `settings` copy, the record + a `series_digest` of the four columns the model reads,
   `{uid: Activity.to_dict()}`) is taken at the end of every sweep and of every `set_run`; `changes(...)`
-  returns one line per difference, settings -> record -> plan (`"simulated years 1000 -> 500"`,
-  `'task "A": maximum wind 20 -> 25 m/s'`). `set_inputs` keeps the table and its graph and only refreshes
-  the amber strip (which carries its own *Run Simulation*); task **ordering** is not a change, and a
-  record is compared by identity first, then by digest.
-- **The downtime graph is a view of the tab**: `DowntimeChartDialog` owns no run - `set_curve_index`
-  re-reads `_result`, its date / hour controls write through `set_start(...)` to a start the sweep
-  computed, and a refused run **closes** it while another plan leaves it open (the strip says so).
-- **The daily graph and the monthly frame are views too**: `analysis/daily.py` builds a `(day, year)`
-  grid (`sweep_grid` from the runs of the hour on screen, `record_grid` from the record's workable mask
-  by one `np.bincount`) and takes the P25 - P90 across a day's years, so the combos are lookups and
-  29 February has no row; the monthly table reuses `monthly_frame()`.
+  returns one line per difference, settings -> record -> plan. `set_inputs` keeps the table and its
+  graph and only refreshes the amber strip (which carries its own *Run Simulation*); task **ordering**
+  is not a change, and a record is compared by identity first, then by digest.
+- **The two graph dialogs are views of the tab, never owners of a run**:
+  `DowntimeChartDialog.set_curve_index` re-reads `_result`, its date / hour controls write through
+  `set_start(...)` to a start the sweep computed, and a refused run **closes** it while another plan
+  leaves it open (the strip says so); `analysis/daily.py` builds a `(day, year)` grid (`sweep_grid`
+  from the runs of the hour on screen, `record_grid` from the record's workable mask by one
+  `np.bincount`), takes the P25 - P90 across a day's years, so the combos are lookups and 29 February
+  has no row, and the monthly table reuses `monthly_frame()`.
 - **A session is one document, and only the window knows all three tabs**: `MainWindow.project()`
   gathers (`import_view.series`, `activity_view.sequence`, `downtime_view.run_state()`, `data_notes()`)
   and `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`); the
-  file carries no cache, only the frame with its map and notes, the sequence and the run. No simulation
-  on load, bad versions refused.
+  file carries no cache, only the frame with its map and notes, the sequence and the run - no
+  simulation on load, and a bad version is refused by name.
 - **Identity is installed once by the application**: `install_app_icon(app)` before the first window
   (name, icon, desktop file name, Windows AppUserModelID); `resource_dir()` finds `res/` and
   `ensure_windowed_platform()` drops a stale headless `QT_QPA_PLATFORM`.
+- **The Help menu links out through one seam**: `resources` holds the two addresses
+  (`REPOSITORY_URL`, `LATEST_RELEASE_URL`) and `licence_path()` (checkout root, `_MEIPASS`, the
+  ancestors of `sys.executable`, or `MARINE_LICENSE_FILE`), so no view spells a URL or a path;
+  `main_window._open_url` wraps the unpatchable static `QDesktopServices.openUrl` so the slots stay
+  testable, a link that went nowhere is a status-bar sentence rather than a dialog, and the licence is
+  read from the shipped file, never embedded.
 
 ## Component Relationships
 
@@ -148,8 +146,9 @@ Layered, with the heavy computation isolated from the UI:
   `monthly_frame`, `timestep_minutes`, `SimulationSettings`), `staleness` (`RunSnapshot`, `take`,
   `changes`, `series_digest`), `daily`, `exceedance`, `hstp`, `schedule`.
 - `gui/app/views/` - the five tabs (+ `downtime_chart`, `daily_chart`, `simulation_settings_dialog`,
-  `heatmap_colors_dialog`), `main_window`, the shared `range_table` / `heat`; `resources.py` + `res/` +
-  `tools/build_icons.py`; `docs/` and `testfiles/` are git-ignored reference.
+  `heatmap_colors_dialog`, `about_dialog`, `licence_dialog`), `main_window`, the shared `range_table` /
+  `heat`; `resources.py` + `res/` + `tools/build_icons.py`; `docs/` and `testfiles/` are git-ignored
+  reference.
 
 ## Critical Implementation Paths
 

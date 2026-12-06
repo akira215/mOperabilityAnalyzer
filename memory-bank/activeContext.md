@@ -2,59 +2,55 @@
 
 ## Current Work Focus
 
-**Settings > Heatmap...: one palette for every heat map.** `&Settings` closes the menu bar
-(`&File`, `&Meteocean data`, `&Activities`, `&Simulation`, `&Settings`) and its single
-*Heatmap...* opens `HeatmapColorsDialog` - Sequential (7) / Diverging (6) palettes, each with a
-gradient swatch; *OK* pushes the choice to both analysis tabs and their legends, *Cancel* leaves
-them alone. The default is still the held blue, so nothing looks different until asked.
-**411 tests green** (`python -m pytest -q`, ~6 s; the process sometimes exits 0xC0000005 *after*
-"411 passed" - pre-existing Qt/core teardown).
+**A Help menu after Settings: the application about itself.** `&Help` closes the bar
+(`&File`, `&Meteocean data`, `&Activities`, `&Simulation`, `&Settings`, `&Help`):
+*About* (`views/about_dialog.py` - name, `__version__`, `Author: Akira Corp.`, icon, the purpose in
+six paragraphs),
+*Licence* (`views/licence_dialog.py` - the shipped `LICENSE`, read-only, with a message when
+the file is missing), *GitHub repository* and *Check for updates* (the latest release page)
+through `_open_url` -> `QDesktopServices`.
+**421 tests green** (`python -m pytest tests -q`, ~6 s; the process sometimes exits
+0xC0000005 *after* "421 passed" - pre-existing Qt/core teardown).
 
-## Last Session - the heat map palette
+## Last Session - the Help menu
 
-- `views/heat.py`: frozen `HeatPalette(key, name, kind, stops)`, `SEQUENTIAL` / `DIVERGING`,
-  `SEQUENTIAL_PALETTES` (Ocean = default, one stop `#1f77b4`) / `DIVERGING_PALETTES`, and
-  `palettes_for()` / `find_palette()` / `palette_colour()` (clamped linear RGB interpolation).
-  `heat_fraction()` split out of `heat_alpha()`; `heat_colour(value, maximum, palette=None)`.
-  `HeatTintMixin.heat_palette` + `set_heat_palette()` and `HeatScale.set_heat_palette()` repaint
-  `BackgroundRole` only (no reset).
-- `views/heatmap_colors_dialog.py` (new): `HeatmapColorsDialog` + `palette_swatch()` (the ramp
-  over `Base` with the same alpha ramp); type combo refills the list, the entry chosen per type is
-  remembered, key in `UserRole`, `selected_palette()`.
-- `views/main_window.py`: `self.heatmap_palette = DEFAULT_PALETTE`, `&Settings` -> `&Heatmap...`
-  (status tip + "Currently ..." tooltip), `show_heatmap_settings()` (applies only on
-  `QDialog.DialogCode.Accepted`, then `deleteLater()`), `set_heatmap_palette()` (both views,
-  status bar, tooltip).
-- `exceedance_view` / `hstp_view`: `heatmap_palette` + `set_heatmap_palette()` forwarding to the
-  model and the legend; "strongest blue" -> "strongest shade" in docs and tooltips.
-- Tests: `test_heat.py` +5 (registry, interpolation/clamping, hue-only change, model repaint,
-  legend palette); `test_gui_smoke.py` +2 (dialog lists/previews/type memory, the menu applies on
-  *OK* and not on *Cancel*) and both menu-list assertions now end with `&Settings` (404 -> 411).
-- README: the workflow line, both heat-map paragraphs, a new *Settings > Heatmap...* paragraph and
-  the menu note.
+- *(follow-up, user request)* **About** carries a third identity line, `Author: Akira Corp.`
+  (`about_dialog.AUTHOR`, under the name and `Version 0.1.0`); **Licence** no longer shows
+  "Shown from <path>" - the path line is kept but hidden unless the file is missing, where its
+  "Searched for LICENSE ..." hint is the useful part (`path_label.setVisible(not licence_text)`).
+- `resources.py`: `REPOSITORY_URL`, `LATEST_RELEASE_URL`, `LICENCE_FILE` and `licence_path()`
+  -> `_licence_candidates()` (`MARINE_LICENSE_FILE`, `_MEIPASS`, four ancestors of
+  `sys.executable`, three of `resources.py`, cwd); `None` when nothing is found.
+- `views/about_dialog.py` (new): `PURPOSE_PARAGRAPHS` (6) / `purpose_summary()`, `AboutDialog`
+  - icon + bold name + `Version 0.1.0` over a read-only frameless `QTextBrowser`, `Close`.
+- `views/licence_dialog.py` (new): `LicenceDialog` reads the file (UTF-8, `errors="replace"`),
+  monospace `QPlainTextEdit` with `NoWrap`, a path label shown only when the file is missing.
+- `views/main_window.py`: module-level `_open_url()` (the Qt static cannot be patched),
+  `&Help` after `&Settings`, `show_about` / `show_licence` (build -> `exec` -> `deleteLater`),
+  `open_repository` / `check_for_updates` -> `_open_link(url, what)` + status bar sentence.
+- Tests (411 -> 421): `test_gui_smoke.py` +6 (menu list and status tips, About text under
+  150 lines, Licence text equals the file, missing file, both dialogs over the window, the two
+  links and the refusal) and the three menu-list assertions now end with `&Help`;
+  `test_resources.py` +4 (checkout licence, `MARINE_LICENSE_FILE`, missing -> `None`, the URLs).
+- README: the workflow line and the *Tests* menu paragraph. `LICENSE` already travels beside
+  the bundle (`make_release.py`), so no packaging change was needed.
 
 ## Active Decisions
 
-- **The heat map palette is session state, applied on *OK* only**: window-wide, pushed to both
-  views by `MainWindow`, never written to a `.mopr`; `HEAT_COLOR` still colours the Gantt bars and
-  remains the default ramp, and the square-root alpha ramp is the same for every palette.
-- **The table on screen is never thrown away by an input change** - it is what the analyst is reading;
-  the strip says what moved and the next *Run Simulation* replaces table and strip together. Task
-  **ordering** is not a change (the same graph is the same downtime); a rebuilt record with the same
-  numbers is not a change either (digest), a filled gap or a resampled grid is.
-- **The strip is a label with a button, not a modal** - the run stays readable; the hint points at
-  *Simulation > Run Simulation* too, and the button calls the same `run_simulation()`.
-- **The settings are the tab's state, not a saved document**: they live while the session runs (a
-  saved run carries its own numbers and refills them), so `PROJECT_VERSION` stays 1.
-- **Simulation Settings stays enabled with no record or plan; only Run greys out**; a changed setting
-  affects the next run only, and the step still follows the record's interval (`set_inputs`).
-- **A Metocean menu item shows its result on tab 1** - a record that was read or a table that was
-  written is what tab 1 holds, so the page comes forward *then*, never when a dialog is cancelled; the
-  signal belongs to the three wrappers, not to `set_series`, so a restored project still lands on
-  tab 1 through `set_project` alone.
-- *(kept)* an opened file brings its tab forward, a restored project does not; the tab holds the
-  record / plan, the menu bar holds the file verbs; one signal slot owns each menu's enable state;
-  `MainWindow._on_tab_changed` is what refreshes the strip after an edit on another tab.
+- **The Help items are about the application, never the work**: nothing there reads a record,
+  a plan or a run, so all four stay enabled; *Check for updates* opens `/releases/latest`
+  instead of asking a server (the user compares it with *About*), and a link that cannot open
+  is a status-bar sentence, not a message box.
+- **The licence is the file, not a copy in the source**: `licence_path()` finds it at the
+  checkout root or beside the packaged bundle, and a build without it says so instead of
+  showing an empty box.
+- **The version shown is `app.__version__`** (`0.1.0`, what `--version` prints);
+  `resources.APP_VERSION = "1.0"` is the separate `.mopr` format stamp - left alone, still
+  drifted from it.
+- *(kept)* The heat map palette is session state applied on *OK* only, pushed to both views by
+  `MainWindow`, never written to a `.mopr`; the table on screen is never thrown away by an
+  input change; a menu item that did something brings its tab forward, a cancelled one does
+  not; the settings are the tab's state, not a saved document.
 
 ## Blockers / Known Limits
 

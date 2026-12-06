@@ -18,8 +18,10 @@ gui/             PySide6 application
                  its monthly frame, the daily percentile curves, range tables,
                  planned schedule
   app/bridge/    ctypes bridge to the C++ core
-  app/views/     Qt views (import + CSV layout, exceedance, Hs-Tp, activities, downtime)
-  app/resources.py  application name, icon and per-platform identity
+  app/views/     Qt views (import + CSV layout, exceedance, Hs-Tp, activities, downtime,
+                 about, licence)
+  app/resources.py  application name, icon, per-platform identity, the Help links and
+                 licence_path()
 res/             master artwork and the generated icon set (res/icons/README.md)
 tools/           build_icons.py - regenerates res/icons from the master PNG;
                  check_case_study_ch7.py - the chapter 7 case study against the app;
@@ -98,7 +100,11 @@ graph (tab 2), its joint Hs / Tp table (tab 3), plan the activities (tab 4), the
 **Simulation > Run Simulation** and read the table of tab 5. The run's controls - the
 simulated years, the timestep, the linked mode and the runs a day - are edited in
 **Simulation > Simulation Settings**, beside the *Activities* menu. The colours the two
-analysis tabs tint their cells with are chosen once, in **Settings > Heatmap...**.
+analysis tabs tint their cells with are chosen once, in **Settings > Heatmap...**, and
+the menu after it is about the application itself: **Help > About** names the author and
+the version this copy runs, with a short account of what it does, **Help > Licence** shows
+the `LICENSE` file the program ships with, and **Help > GitHub repository** /
+**Help > Check for updates** open the project page and its latest release in the browser.
 
 ### One project file (`.mopr`)
 
@@ -670,9 +676,13 @@ leaves the project open with an empty table).
 `tests/test_gui_smoke.py` pins the menus as well: the **Simulation** menu sits after
 *Activities*, *Run Simulation* wakes up only when there is both a record and a plan, the
 settings dialog holds the four controls with help on every field and its label, the
-**Settings** menu closes the bar with *Heatmap...* recolouring both tables (and only
-when accepted), and the Downtime tab no longer carries a years / step / linked / *Run*
-control of its own.
+**Settings** menu precedes the **Help** menu that closes the bar, *Heatmap...* recolours
+both tables (and only when accepted), the Downtime tab no longer carries a years / step /
+linked / *Run* control of its own, and **Help** is always live: *About* names the author and the
+version with a summary of at most 150 lines, *Licence* shows the `LICENSE` file character for
+character without naming the folder it came from (and says where it looked when the file is
+missing), and the two links open the addresses they name - or report where to go when no browser
+takes them.
 
 ## Notes / limitations
 

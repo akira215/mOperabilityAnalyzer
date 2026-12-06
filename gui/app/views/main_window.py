@@ -25,12 +25,21 @@ next run uses (:class:`~app.views.downtime_view.DowntimeView`'s own settings), a
 *Run* button made. Both bring tab 5 forward, because that is where the run shows,
 and *Run Simulation* follows ``seriesLoaded`` and ``sequenceChanged`` together: it
 needs both a record and a plan.
+
+The two menus beyond the work close the bar. **Settings** is how the application
+shows what it shows (the window-wide heat map palette), and **Help** is about the
+application itself: *About* (the name, the version this copy runs and what it is
+for), *Licence* (the ``LICENSE`` file it ships with, read from disk), and the two
+links out - *GitHub repository* and *Check for updates*, which opens the latest
+release page. Nothing in **Help** touches the record, the plan or the run, so all
+four items are available from the first second.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -41,7 +50,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..models.project import FILE_FILTER, FILE_SUFFIX, Project, ProjectFormatError
-from ..resources import APP_NAME, app_icon
+from ..resources import (
+    APP_NAME,
+    LATEST_RELEASE_URL,
+    REPOSITORY_URL,
+    app_icon,
+)
+from .about_dialog import AboutDialog
 from .activity_view import ActivityView
 from .downtime_view import DowntimeView
 from .exceedance_view import ExceedanceView
@@ -49,6 +64,18 @@ from .heat import DEFAULT_PALETTE, HeatPalette
 from .heatmap_colors_dialog import HeatmapColorsDialog
 from .hstp_view import HsTpView
 from .import_view import ImportView
+from .licence_dialog import LicenceDialog
+
+
+def _open_url(url: str) -> bool:
+    """Show ``url`` in the user's browser; ``False`` when it went nowhere.
+
+    ``QDesktopServices.openUrl`` is a static method, which Shiboken will not let a
+    test replace - this one-line wrapper is what the window calls instead, so a
+    test can say where a *Help* item would have sent the user without opening a
+    browser, exactly as the other collaborators of the window are stood in for.
+    """
+    return QDesktopServices.openUrl(QUrl(url))
 
 
 class MainWindow(QMainWindow):
@@ -242,11 +269,60 @@ class MainWindow(QMainWindow):
                 self.import_view.series, self.activity_view.sequence
             )
 
+    # -- the Help menu: what this is, what it may be used for, where it lives --
+
+    def show_about(self) -> None:
+        """*Help > About*: the name, the version and what the application does.
+
+        Nothing is asked of the user and nothing is applied: the box is read and
+        closed, so the dialog is built, shown and dropped - the palette dialog's
+        pattern without the *OK* that would carry a choice back.
+        """
+        dialog = AboutDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def show_licence(self) -> None:
+        """*Help > Licence*: the licence file the application ships, in full."""
+        dialog = LicenceDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def open_repository(self) -> bool:
+        """*Help > GitHub repository*: the project page in the browser."""
+        return self._open_link(REPOSITORY_URL, "the project page")
+
+    def check_for_updates(self) -> bool:
+        """*Help > Check for updates*: the latest release page in the browser.
+
+        The page is the answer: it lists every release with its notes and its
+        archives, and *Help > About* says which version this copy runs. Comparing
+        two pages that always exist beats asking a server that may not answer,
+        and a browser tab is where the download has to happen anyway.
+        """
+        return self._open_link(LATEST_RELEASE_URL, "the latest release page")
+
+    def _open_link(self, url: str, what: str) -> bool:
+        """Send the browser to ``url``, say so, and report whether it went.
+
+        A machine with no browser (or none registered) is not an error worth a
+        message box: the status bar names the address instead, so the user can
+        still reach the page by hand.
+        """
+        if _open_url(url):
+            self.statusBar().showMessage(f"Opened {what}: {url}")
+            return True
+        self.statusBar().showMessage(
+            f"Could not open {what} - visit {url} in a browser."
+        )
+        return False
+
     # -- the project file (roadmap §5) --------------------------------------
 
     def _build_menus(self) -> None:
         """The File menu (one document), the Metocean data menu (one CSV), the
-        Activities menu (one plan) and the Simulation menu (one run)."""
+        Activities menu (one plan), the Simulation menu (one run), the Settings
+        menu (one window-wide palette) and the Help menu (the application itself)."""
         file_menu = self.menuBar().addMenu("&File")
         new_action = file_menu.addAction("&New project", self.new_project)
         new_action.setShortcut(QKeySequence.StandardKey.New)
@@ -327,7 +403,7 @@ class MainWindow(QMainWindow):
         self.run_simulation_action.setEnabled(False)  # no record, no plan yet
 
         # How the application shows what it shows: the heat map palette is the
-        # first setting, and it is window-wide, so its menu closes the bar.
+        # first setting, and it is window-wide, so its menu precedes the last one.
         settings_menu = self.menuBar().addMenu("&Settings")
         self.heatmap_action = settings_menu.addAction(
             "&Heatmap...", self.show_heatmap_settings
@@ -337,6 +413,30 @@ class MainWindow(QMainWindow):
             "the application is drawn with."
         )
         self.heatmap_action.setToolTip(f"Currently {self.heatmap_palette.name}.")
+
+        # The application about itself, and out: nothing here needs a record, a
+        # plan or a run, so all four items are live from the first second.
+        help_menu = self.menuBar().addMenu("&Help")
+        self.about_action = help_menu.addAction("&About", self.show_about)
+        self.about_action.setStatusTip(
+            f"What {APP_NAME} does, and which version this copy runs."
+        )
+        self.licence_action = help_menu.addAction("&Licence", self.show_licence)
+        self.licence_action.setStatusTip(
+            "Read the licence the application is distributed under."
+        )
+        self.repository_action = help_menu.addAction(
+            "GitHub &repository", self.open_repository
+        )
+        self.repository_action.setStatusTip(
+            f"Open the project page ({REPOSITORY_URL}) in the browser."
+        )
+        self.update_action = help_menu.addAction(
+            "Check for &updates", self.check_for_updates
+        )
+        self.update_action.setStatusTip(
+            f"Open the latest release page ({LATEST_RELEASE_URL}) in the browser."
+        )
 
     def project(self) -> Project:
         """The whole session as one document: the record, the plan and the run.

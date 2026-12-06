@@ -77,16 +77,20 @@
 - **Application identity** (`resources.py`, `res/`, `tools/build_icons.py`) - one master PNG expanded
   into the PNG ladder, `.ico`, `.icns`, iconset and Linux `.desktop` by `install_app_icon()`;
   `ensure_windowed_platform()` so a leftover `QT_QPA_PLATFORM=offscreen` cannot hide the window.
+- **Help menu** (`views/about_dialog.py`, `views/licence_dialog.py`) - `&Help` closes the bar:
+  *About* (name, `__version__`, icon, the purpose in six paragraphs), *Licence* (the shipped
+  `LICENSE`, read from disk, a message when missing), *GitHub repository* / *Check for updates*
+  (latest release) via `_open_url` -> `QDesktopServices`, the status bar naming the address.
 - **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) - one
   *onedir* bundle per platform (`marine_operability.spec`, `make_release.py`: CMake + Ninja fallback ->
   PyInstaller -> the bundle's own `--selftest` as a gate -> zip / tar.gz -> `SHA256SUMS.txt`), the two
   build scripts and a Linux `install.sh`; CI builds `windows-latest` / `ubuntu-22.04` / `macos-15-intel`
   (Intel-only) and publishes **v0.1.0** idempotently; `--version` / `--selftest` need no Qt.
-- **Tests** (`tests/`) - **411 passed, 0 skipped** (~6 s): the models and their refusals, both analyses,
+- **Tests** (`tests/`) - **421 passed, 0 skipped** (~6 s): the models and their refusals, both analyses,
   the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and **§6.4.4
   type 1's group** counted by hand, determinism), the daily grids, the project document, the bridge
   against the real DLL, the spline and the gap filler, the tables / exports, the charts, every GUI tab.
-- **Real data** - `testfiles/`: the 1979-2013 P9 3-hourly record (102 144 samples), the reference
+- **Real data** (`testfiles/`): the 1979-2013 P9 3-hourly record (102 144 samples), the reference
   `Monthly_*` / `Roses_*` / `Scatter_*.xlsx`, and the NOAA hindcast (183 444 rows, 148 gaps).
 
 ## What's Left to Build
@@ -102,25 +106,22 @@
 
 ## Current Status
 
-- **The Simulation menu owns the run** (`views/main_window.py`, `views/simulation_settings_dialog.py`,
-  `linked.SimulationSettings`): *Simulation Settings...* edits the years, step, linked mode and runs
-  a day with help on every field and a cost line; *Run Simulation* sweeps them (enabled only with a
-  record and a plan) and brings tab 5 forward. The tab no longer carries those four controls, and the
-  old runs-a-day dialog (`views/sweep_dialog.py`) is gone.
+- **The Simulation menu owns the run**: *Simulation Settings...* edits the years, step, linked mode
+  and runs a day with help on every field; *Run Simulation* sweeps them (enabled only with a record
+  and a plan) and brings tab 5 forward. The tab carries none of those four controls, and the old
+  runs-a-day dialog (`views/sweep_dialog.py`) is gone.
 - **The linked model is the only core** and the five tabs all work: import, exceedance, Hs / Tp,
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
-- `python -m pytest tests -q` -> **411 passed, 0 skipped** (~6 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **421 passed, 0 skipped** (~6 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
-- **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt`
-  (`windows-x64` 74.1 MB, `linux-x64` 109.2 MB, `macos-x64` 61.5 MB); each hash was re-computed from
-  the downloaded asset, and the CI Linux tarball in WSL runs `--selftest` with `rc=0`. The macOS
-  `.app` has never been launched, only built.
+- **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt` (`windows-x64`
+  74.1 MB, `linux-x64` 109.2 MB, `macos-x64` 61.5 MB); each hash was re-computed from the download and
+  the CI Linux tarball runs `--selftest` in WSL. The macOS `.app` has never been launched, only built.
 - **A session is one `.mopr`**: *File > Save project* writes the record, the plan and the downtime
   run together, and *Open project* restores all five tabs without simulating anything.
 - **Both case studies are checked by tools**: `check_case_study_ch7.py` reproduces tables 7.1 / 7.3
-  (185 / 157 / 128 / 118 h) and couples `4a` to `3b`; `check_case_study_ch6.py` reproduces 6.4.1 /
-  6.4.2 to 0.2 points, prices order 1 and models figure 6.10.
+  (185 / 157 / 128 / 118 h) and `check_case_study_ch6.py` 6.4.1 / 6.4.2 to 0.2 points (and 6.10).
 - **`roadmap.md` holds only what is open** (§2) - a finished feature leaves the file and keeps
   its number retired - and `README.md` documents the layout, the build, the CSV format, the project
   file, the downtime tab, the core ABI and the tests.
@@ -146,4 +147,4 @@
   6-hourly hindcast models a 4 h operation as 6 h: chapter 7's 185 h become 234 h, +26 %), and
   *Resample to 1 h* is the way to an hourly grid - at interpolated samples' price.
 - **Documentation drift** in `README.md`: its MEDS-mnemonic paragraph still names the removed
-  `testfiles/c45159.csv`, and there is no *Licence* section although it is GPL-3.0.
+  `testfiles/c45159.csv`, and there is no *Licence* section (the application shows it under *Help*).

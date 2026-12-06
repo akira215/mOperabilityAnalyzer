@@ -60,13 +60,23 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
 - ***Simulation* holds the run**: *Simulation Settings...* opens `SimulationSettingsDialog` (four fields,
   a cost line refreshed by both spins, a tooltip on every widget *and* its form label) and *Run
   Simulation* sweeps the tab's settings; both switch to the Downtime tab first.
-- ***Settings* holds the look**: `&Settings` closes the menu bar (after `&Simulation`) with
-  *Heatmap...*, which opens `HeatmapColorsDialog` over the window; a Sequential / Diverging combo
-  refills a `QListWidget` whose entries carry a swatch icon (`palette_swatch()` paints the ramp on
-  `Base` with the same alpha ramp) and the palette **key** in `UserRole`. Only `Accepted` is applied
+- ***Settings* holds the look**: `&Settings` sits after `&Simulation` with *Heatmap...*, which opens
+  `HeatmapColorsDialog` over the window; a Sequential / Diverging combo refills a `QListWidget` whose
+  entries carry a swatch icon (`palette_swatch()` paints the ramp on `Base` with the same alpha ramp)
+  and the palette **key** in `UserRole`. Only `Accepted` is applied
   (`MainWindow.set_heatmap_palette` -> both views -> model + `HeatScale`), so Cancel changes nothing;
   the dialog is built per use and `deleteLater()`ed, and the action's tooltip names the palette on
   screen.
+- ***Help* is the application about itself**: `&Help` closes the bar - *About* (`AboutDialog`: icon
+  beside a bold name, `Version <app.__version__>` and `Author: <AUTHOR>` beneath it, then a read-only
+  frameless `QTextBrowser` of `PURPOSE_PARAGRAPHS` with a blank line between the paragraphs),
+  *Licence* (`LicenceDialog`: the shipped `LICENSE` in a monospace `NoWrap` viewer - the file's path
+  is *not* shown, only a `Searched for LICENSE ...` hint when it was not found - or a sentence saying
+  the file is missing), and the two links out through `_open_url` -> `QDesktopServices`. Read and
+  close, so the dialogs are built, `exec()`ed and dropped, and nothing is applied; every item is live
+  from the first second because none of them needs a record, a plan or a run. Naming inside the
+  dialogs avoids Qt's own (`name_label`, `version_label`, `author_label`, `summary`, `viewer`,
+  `path_label`).
 - **The staleness strip is amber, above the table, and shown only when it has something to say**:
   `DowntimeView._build_stale_banner()` puts a bold title, a detail label (which repeats `STALE_LEAD`
   above the lines) and a hint in one frame beside a *Run Simulation* button - `#fdf3d7` fill,
