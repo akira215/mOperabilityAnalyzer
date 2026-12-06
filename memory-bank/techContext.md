@@ -51,6 +51,11 @@
 
 ## Constraints
 
+- **The only file the application writes by itself is the user's own `preferences.json`**, in the
+  per-user configuration folder (`app/preferences.py`: APPDATA / `Application Support` /
+  `XDG_CONFIG_HOME`, overridden by `MARINE_CONFIG_DIR`, which the suite points at `tmp_path`). No
+  registry, no file beside the executable, no system folder - an install needs no administrator. The
+  tests get a fresh profile per test, so a developer's own window position can never change a result.
 - **The hindcast interval is assumed constant** and *is* the model's timestep:
   `linked.timestep_minutes()` picks the nearest divisor of 1440 (a 3-hourly file gives a 3-hour
   step), every duration / waiting time / influence period is counted in those steps, and

@@ -144,6 +144,11 @@ class DowntimeView(QWidget):
     #: Message for the window's status bar (results of an export, mostly).
     statusMessage = Signal(str)
 
+    #: Emitted with the folder an export was written to, so the window can
+    #: remember it for the next run (``app.preferences``). A cancelled dialog
+    #: never emits.
+    folderUsed = Signal(object)  # emits a Path
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.series: MetoceanSeries | None = None
@@ -184,6 +189,7 @@ class DowntimeView(QWidget):
         self._daily_dialog: DailyChartDialog | None = None
         #: Folder of the last CSV export - the fallback for the next dialog when the
         #: analysed series has no source file (the imported file's folder wins).
+        #: The window seeds it with the folder it remembers from the last run.
         self._export_dir = Path.home()
         self._build()
 
@@ -1306,12 +1312,22 @@ class DowntimeView(QWidget):
             return _slug(self.curve_combo.currentText()) or "task"
         return "total"
 
+    def set_export_dir(self, folder) -> None:
+        """Export the next table into ``folder`` (the window's remembered one).
+
+        Only the fallback changes: while the analysed series has a source file,
+        the export still lands beside it (``None`` or ``""`` restores the home
+        folder this tab starts with).
+        """
+        self._export_dir = Path(folder) if folder else Path.home()
+
     def _default_export_path(self) -> Path:
         """``downtime_<curve>.csv`` in the folder of the imported file.
 
         The dialog opens where the analysed CSV was read from, so the export lands
         beside its source. A series without a file (built in memory) falls back to
-        the folder of the last export, which starts at the home folder.
+        the folder of the last export - the one remembered from the previous run
+        until this session exports something itself.
         """
         source = getattr(self._analysed_series(), "source_path", None)
         folder = Path(source).parent if source is not None else self._export_dir
@@ -1344,6 +1360,7 @@ class DowntimeView(QWidget):
             QMessageBox.critical(self, "Cannot export the table", str(exc))
             return None
         self._export_dir = target.parent
+        self.folderUsed.emit(target.parent)
         self.statusMessage.emit(
             f"Exported {table.downtime.size} row(s) to {target.name}."
         )
@@ -1403,6 +1420,7 @@ class DowntimeView(QWidget):
             QMessageBox.critical(self, "Cannot export the table", str(exc))
             return None
         self._export_dir = target.parent
+        self.folderUsed.emit(target.parent)
         self.statusMessage.emit(
             f"Exported the monthly diagnostics of {self.op_combo.currentText()} "
             f"to {target.name}."

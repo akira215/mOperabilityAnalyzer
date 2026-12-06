@@ -136,6 +136,20 @@ Layered, with the heavy computation isolated from the UI:
   `main_window._open_url` wraps the unpatchable static `QDesktopServices.openUrl` so the slots stay
   testable, a link that went nowhere is a status-bar sentence rather than a dialog, and the licence is
   read from the shipped file, never embedded.
+- **What the window remembers is one plain per-user JSON file, and only the window writes it**:
+  `app/preferences.py` (Qt-free) holds `Preferences` / `WindowState` and `config_dir()` ->
+  `%APPDATA%\marine-operability`, `~/Library/Application Support/...`, `$XDG_CONFIG_HOME` or
+  `~/.config` (never the registry, never beside the executable, so no elevation on any platform;
+  `MARINE_CONFIG_DIR` overrides it and the tests point it at `tmp_path`). `PREFERENCES_VERSION = 1`,
+  `load_preferences()` swallows every failure (missing / corrupt / newer -> defaults) and
+  `save_preferences()` returns `False` instead of raising (scratch file + `Path.replace`).
+  Views expose `set_folder` / `set_export_dir` + a `folderUsed` signal emitted *after* a dialog ends
+  in a file; `MainWindow` is the only writer (`_remember_folder`, `set_heatmap_palette`, `closeEvent`),
+  seeds the tabs in `_seed_view_folders()` (a folder that no longer exists is skipped) and restores
+  geometry in `_restore_window_state()` only while the rect's centre still falls on an
+  `availableGeometry()` - `maximized` is applied on the first `showEvent`, and `_normal_frame` holds the
+  frame it comes back down to (`normalGeometry()` only as the fallback: the offscreen plugin reports the
+  maximised rectangle there).
 
 ## Component Relationships
 

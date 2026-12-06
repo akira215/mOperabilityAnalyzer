@@ -72,6 +72,11 @@ class ImportView(QWidget):
     #: those is the user asking the menu for a file.
     recordShown = Signal()
 
+    #: Emitted with the folder a file dialog ended in - the one the file was read
+    #: from or written to - so the window can remember it for the next run
+    #: (``app.preferences``). A cancelled dialog never emits.
+    folderUsed = Signal(object)  # emits a Path
+
     #: Label of the "this variable is not in the file" combo entry.
     NOT_AVAILABLE_LABEL = "Not available"
     #: Narrowest a preview column may become, whatever the pane width.
@@ -112,6 +117,10 @@ class ImportView(QWidget):
         self.series: MetoceanSeries | None = None
         self.column_combos: dict[str, QComboBox] = {}
         self._prepared_path: str | None = None
+        #: Folder the next file dialog opens in: the window hands over the one it
+        #: remembers from the last run, and every dialog that ends in a file
+        #: updates it (the table itself is written beside the file it came from).
+        self._folder: Path | None = None
         # Parsed CSV kept in memory so rebinding a column does not re-read the file.
         self._frame: pd.DataFrame | None = None
         self._frame_path: str | None = None
@@ -349,10 +358,27 @@ class ImportView(QWidget):
             self.recordShown.emit()
         return written
 
+    def set_folder(self, folder) -> None:
+        """Open the next file dialog in ``folder``.
+
+        The window calls this once at start-up with the folder it remembers from
+        the last run, so *Import Data* and *Save Metocean data* both come back to
+        where the previous file came from (``None`` or ``""`` means Qt's choice).
+        """
+        self._folder = Path(folder) if folder else None
+
+    def _remember_folder(self, path) -> None:
+        """Open the next dialog beside ``path`` and tell the window about it."""
+        self._folder = Path(path).parent
+        self.folderUsed.emit(self._folder)
+
     def _browse(self) -> bool:
         """Ask for a CSV and load it; ``True`` when a record reached the tab."""
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open metocean data", "", "CSV files (*.csv);;All files (*)"
+            self,
+            "Open metocean data",
+            str(self._folder) if self._folder else "",
+            "CSV files (*.csv);;All files (*)",
         )
         if not path:
             return False
@@ -365,7 +391,10 @@ class ImportView(QWidget):
             return False
         if not self._prepare_mapping():
             return False
-        return self._load()
+        if not self._load():
+            return False
+        self._remember_folder(path)
+        return True
 
     def _on_choose_layout(self) -> bool:
         """*Headers & data rows*: re-choose the layout of the file, reload it.
@@ -917,10 +946,15 @@ class ImportView(QWidget):
             self._show_status("Load a metocean file before saving it.", _STATUS_ERROR)
             return None
         suggested = self._default_save_path()
+        start = (
+            str(suggested)
+            if suggested
+            else (str(self._folder) if self._folder else "")
+        )
         path, _filter = QFileDialog.getSaveFileName(
             self,
             "Save the edited metocean table",
-            str(suggested) if suggested else "",
+            start,
             "CSV files (*.csv);;All files (*)",
         )
         if not path:
@@ -935,6 +969,7 @@ class ImportView(QWidget):
         self._show_status(
             f"Saved {len(series)} row(s) to {target.name}.", _STATUS_OK
         )
+        self._remember_folder(target)
         return target
 
     def _show_status(self, message: str, color: str) -> None:

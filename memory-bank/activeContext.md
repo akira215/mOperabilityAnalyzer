@@ -2,68 +2,67 @@
 
 ## Current Work Focus
 
-**A glyph on every item of the menu bar.** `views/icons.py` now holds sixteen named drawings
-(`MENU_ICONS`, `menu_icon(name)`) beside the six toolbar ones; `MainWindow._apply_menu_icons()`
-pairs its sixteen actions with them and `changeEvent()` repaints them when the palette changes.
-**439 tests green** (`python -m pytest tests -q`, ~9 s; the process sometimes exits
-0xC0000005 *after* "439 passed" - pre-existing Qt/core teardown).
+**The window remembers itself between two runs.** New `gui/app/preferences.py` (Qt-free) writes one
+per-user JSON file - geometry + maximised flag, heat map palette, last folder of each file dialog -
+and `MainWindow` is its only writer. **475 tests green** (`python -m pytest tests -q`, ~9 s; the
+process sometimes exits non-zero *after* the summary line - pre-existing Qt/core teardown).
 
-## Last Session - the menu bar's glyphs
+## Last Session - what the window remembers
 
-- `views/icons.py`: `new-project` (sheet + plus), `open-project` (folder), `save-project`
-  (tray + arrow), `save-project-as` (sheet + arrow), `import` (arrow onto two rows), `layout`
-  (four rows, the first `HEAVY`), `save-metocean` (sheet + a **sideways** arrow), `open-sequence`
-  (arrow over two offset `BAR`s), `save-sequence` (bars over an arrow into a tray), `settings`
-  (two sliders with `KNOB_RADIUS` knobs), `run` (outlined play triangle), `heatmap` (baseline +
-  three rising bars), `about` (ring + `i`), `licence` (open book), `repository` (box + arrow
-  leaving), `updates` (arc from `UPDATE_START` by `UPDATE_SPAN` + a head on the tangent).
-- Colour: `menu_color()` (`Text`), `menu_background()` (`Window`), `menu_disabled_color()` /
-  `default_disabled_color()` -> `_disabled_color()` -> `readable()`, a pure lift to
-  `DISABLED_CONTRAST = 3.0` (`contrast_ratio()` / `_luminance()` are WCAG's own numbers;
-  `DARK_SURFACE` decides black-ward or white-ward). `_icon()` renders **Normal + Disabled**
-  pixmaps for both sizes and both DPRs, so the six toolbar glyphs get the treatment too.
-- `views/main_window.py`: the four File actions are attributes now (`new_action` ... `save_as_action`
-  - the icon table needs them), `_apply_menu_icons()` at the end of `_build_menus()`, and
-  `changeEvent()` on `ApplicationPaletteChange` / `PaletteChange` with the
-  `hasattr(self, "update_action")` guard and the `_menu_icon_colors` cache.
-- Tests (421 -> 439): `tests/test_icons.py` +15 (16 drawings, none blank, no two alike, a disabled
-  pixmap each with the same silhouette, nothing clipped at 16/20/24/32/48, strokes only in the tint,
-  `KeyError` for a wrong name, the 3:1 floor on light *and* dark, the smallest lift, `contrast_ratio`
-  against the WCAG anchors, the six toolbar glyphs, the DPR-2 pairs); `test_gui_smoke.py` +3 (glyph
-  per leaf and none per title, the four greyed items keep a picture, a palette change repaints all).
-- Legibility was checked on a throwaway contact sheet (16 px at 5x, light/dark, normal/disabled)
-  before wiring: `save-metocean` and `save-sequence` were redrawn from it, `about`'s dot and
-  `heatmap`'s bar feet fixed.
-- README: a paragraph after the workflow list and a sentence in *Tests*.
+- `gui/app/preferences.py`: `PREFERENCES_VERSION = 1`, `FOLDER_KEYS = (metocean, project, sequence,
+  export)`, `WindowState` (x/y/width/height/maximized, `rect()` -> `None` without a size),
+  `Preferences` (`folder()` / `set_folder()` -> "did it change", `to_dict` / `from_dict` drop unknown
+  keys and wrong types), `config_dir()` (APPDATA -> `Library/Application Support` -> `XDG_CONFIG_HOME`
+  -> `~/.config`; `MARINE_CONFIG_DIR` wins, read on every call), `usable_directory()`,
+  `load_preferences()` (any error -> defaults), `save_preferences()` (`False`, never raises; `.tmp`
+  + `replace`).
+- `main_window.py`: `self.preferences` loaded before the views (restored palette pushed to both heat
+  maps without a status message), `_seed_view_folders()`, `_start_directory()` / `_start_path()` for
+  the two project dialogs, `_remember_folder()`, `_window_state()` (a maximised window keeps the frame
+  it was restored to, `_normal_frame`, with `normalGeometry()` as the fallback), `_restore_window_state()`
+  (`_visible_area()` looks the rect's centre up on every screen, otherwise `_center_on_primary_screen(rect)`),
+  `showEvent` applies `maximized` once, `closeEvent` saves. `set_heatmap_palette`, `load_project` /
+  `write_project` and the six `folderUsed` connections persist as they happen.
+- Views: `ImportView`, `ActivityView`, `ExceedanceView`, `HsTpView`, `DowntimeView` gained
+  `folderUsed = Signal(object)` (emitted after a dialog really ended in a file) and
+  `set_folder()` / `set_export_dir()`; the export tabs keep home as their fallback, so nothing changes
+  when the profile is empty.
+- Tests (439 -> 475): `tests/conftest.py` autouse fixture points `MARINE_CONFIG_DIR` at
+  `tmp_path/profile`; `tests/test_preferences.py` (21) pins the three platform paths, the override,
+  "never in a system folder", round trip, corrupt / wrong-shape / newer documents, atomic save, an
+  unwritable profile and `usable_directory`; `tests/test_preferences_gui.py` (15) pins geometry
+  restore, the off-screen fallback, maximised round trip, the palette surviving a restart, the seeded
+  and cancelled dialogs and a read-only profile.
+- README: *What the window remembers* after the workflow, plus a paragraph in *Tests*.
 
 ## Active Decisions
 
-- **One unique drawing per leaf action**, never a shared verb glyph; none on the six titles.
-- **The disabled colour is floored at 3:1**, overriding the palette's own grey when it is weaker
-  (Qt's `#bebebe` on `#efefef` is 1.75:1); a colour that already reads is returned untouched.
-- **Original `QPainter` code only** - no Octocat/Primer, Font Awesome, Material Symbols, Feather,
-  Lucide or Bootstrap Icons; nothing to attribute and `res/` untouched.
-- *(kept)* The Help items are about the application, never the work; the licence is the shipped
-  file, found by `licence_path()`; the version shown is `app.__version__` (`0.1.0`), while
-  `resources.APP_VERSION = "1.0"` is the `.mopr` format stamp and still drifts from it.
-- *(kept)* The heat map palette is session state applied on *OK* only, pushed to both views by
-  `MainWindow`, never written to a `.mopr`; a menu item that did something brings its tab forward,
-  a cancelled one does not.
+- **A plain JSON file, not `QSettings`**: inspectable, diffable, the same shape as `Project.save`, and
+  hermetic in tests through `MARINE_CONFIG_DIR` (`QSettings` writes the registry on Windows and has no
+  seam for a temporary profile).
+- **Never a machine-wide location**: roaming profile / user library / XDG, so an install under
+  `Program Files` or `/usr` needs no administrator.
+- **Failure is silent**: no dialog, no status message - a lost memory is not a broken session, and
+  `main()` never learns that the write failed.
+- **The window is the single writer**; a view only announces the folder a dialog ended in, and a
+  cancelled dialog announces nothing.
+- *(kept)* Palette applied on *OK* only, pushed to both views by the window; now also remembered.
+- *(kept)* One unique glyph per leaf menu item, none on the six titles; Help is about the application.
 
 ## Blockers / Known Limits
 
-- **macOS draws no menu-bar icons** - the platform's native menu bar has no action icons and Qt
-  does not paint them there, so the bar is text-only on macOS (no regression; nothing else changes).
-- **No arm64 macOS build** - the arm64 images refuse this repository (see `progress.md`); the
-  `.app` is unsigned and un-notarised, so first start needs right-click -> Open.
-- **Linux needs a Python with a shared libpython** - Debian's `/usr/bin/python3` fails with
-  *"Python shared library ('libpython3.13.so.1.0') was not found"*; `uv python install 3.12` is the
-  workaround, documented in `packaging/README.md`.
+- **Wayland cannot place a window**: `move()` is a no-op there, so the *position* half of the restore
+  only works on X11 / Windows / macOS; the size still comes back.
+- **`_normal_frame` only knows frames this session set up**: it holds the rectangle the window was
+  restored to, so a window the user maximises after resizing comes back to the restored frame; on a real
+  platform `normalGeometry()` is used instead when `_normal_frame` is unset. The offscreen plugin reports
+  the maximised rectangle for both, which is why the tests assert the flag rather than the frame.
+- **macOS draws no menu-bar icons**; no arm64 macOS build; Linux needs a shared libpython - unchanged.
 
 ## Next Steps
 
-1. Look at the bar on real hardware once available - especially `import` vs `open-sequence` (both
-   an arrow over two lines) and `save-project` vs `save-sequence`, the two pairs that differ least.
-2. Launch the macOS `.app` on real hardware (the only unverified platform behaviour).
+1. Round of `python gui/main.py` on real hardware: close maximised, reopen; import a file from another
+   drive, restart, check the dialog opens there.
+2. Look at the bar on real hardware (`import` vs `open-sequence` differ least).
 3. Module E type 2 (`roadmap.md` §2, figure 6.11) - unchanged, see `progress.md`.
 
