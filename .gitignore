@@ -8,6 +8,7 @@ build/
 dist/
 releases/*/*/*.zip
 releases/*/*/*.tar.gz
+releases/*/*/*.exe
 *.egg-info/
 testfiles/
 docs/_thesis_clean.txt

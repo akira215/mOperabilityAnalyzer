@@ -3,18 +3,20 @@ name: release
 # Builds the self-contained bundle on every platform it can. PyInstaller cannot
 # cross-compile, so each job runs packaging/make_release.py on its own machine -
 # exactly what a developer runs locally. Everything lands in
-# releases/v<version>/<platform>/, and the SHA-256 of each archive is collected
+# releases/v<version>/<platform>/, and the SHA-256 of each artifact is collected
 # in releases/v<version>/SHA256SUMS.txt.
 #
 # Tag a commit to build and publish:   git tag v0.1.0 && git push origin v0.1.0
 # Or run it by hand: Actions -> release -> Run workflow.
 #
-# There are two macOS legs: macos-15-intel (x86_64) and macos-latest (Apple
-# silicon, native - no Rosetta). Neither may block a release: Intel macOS runners
-# are slow to be granted, and the arm64 ones are refused outright on a plan that
-# does not include them ("The configuration 'macos-14-arm64-us-default' is not
-# supported"), which cancels the job at creation. Both are `optional`, and
-# publishing is idempotent, so a later re-run adds the archive that was missed.
+# Windows ships two assets: a portable .zip (unzip and run) and a per-user Inno
+# Setup installer (.exe, no administrator rights, with an uninstaller). Inno
+# Setup is pre-installed on the windows-latest runner, so make_release.py builds
+# the installer there.
+#
+# macOS is Intel only (macos-15-intel, x86_64); Apple silicon runs that build
+# under Rosetta. The macOS leg is `optional` because Intel runners are slow to be
+# granted, publishing is idempotent, and a later re-run adds the archive.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -48,9 +50,6 @@ jobs:
             label: linux-x64
           - os: macos-15-intel # Intel (x86_64); macos-13 is retired
             label: macos-x64
-            optional: true
-          - os: macos-latest # Apple silicon (arm64); native, refused on some plans
-            label: macos-arm64
             optional: true
     steps:
       - uses: actions/checkout@v7
@@ -113,10 +112,17 @@ jobs:
         env:
           QT_QPA_PLATFORM: "" # the selftest needs no screen, and neither should CI
         run: |
+          # Windows also builds the per-user Inno Setup installer; --installer
+          # makes a missing Inno Setup (it is pre-installed on windows-latest)
+          # fail the job instead of publishing a release without one.
+          extra=()
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            extra+=(--installer)
+          fi
           log=build/packaging/build.log
           mkdir -p "$(dirname "$log")"
           set +e
-          python packaging/make_release.py --version "${{ steps.version.outputs.version }}" 2>&1 | tee "$log"
+          python packaging/make_release.py --version "${{ steps.version.outputs.version }}" "${extra[@]}" 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then
@@ -163,13 +169,13 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           packages="artifacts/v$version"
-          mapfile -t archives < <(find "$packages" \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
+          mapfile -t archives < <(find "$packages" \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.exe' \) | sort)
           if [ "${#archives[@]}" -eq 0 ]; then
             echo "no archive was built - nothing to publish" >&2
             exit 1
           fi
           printf 'archive: %s\n' "${archives[@]}"
-          ( cd "$packages" && find . \( -name '*.zip' -o -name '*.tar.gz' \) |
+          ( cd "$packages" && find . \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.exe' \) |
               sort | xargs sha256sum | sed 's|\./||' ) > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -183,7 +189,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$VERSION"
-          mapfile -t files < <(find "artifacts/v$version" \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
+          mapfile -t files < <(find "artifacts/v$version" \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.exe' \) | sort)
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release v$version exists - uploading what this run built"
             gh release upload "v$version" --repo "$GITHUB_REPOSITORY" --clobber \

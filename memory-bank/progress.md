@@ -83,9 +83,9 @@
   `Library/Application Support` / `$XDG_CONFIG_HOME`, `MARINE_CONFIG_DIR` overriding): geometry, the
   heat map palette and one folder per family of dialogs; every failure means "defaults".
 - **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) - one
-  *onedir* bundle per platform (`make_release.py`: CMake + Ninja -> PyInstaller -> the bundle's own
-  `--selftest` gate -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on
-  windows / ubuntu-22.04 / macos-15-intel; `--version` / `--selftest` need no Qt.
+  *onedir* bundle per platform (`make_release.py`: CMake + Ninja -> PyInstaller -> `--selftest` gate
+  -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on windows / ubuntu-22.04 /
+  macos-15-intel; Windows also gets a per-user Inno Setup installer (`.iss`: no admin, uninstaller).
 - **Tests** (`tests/`) - **514 passed, 0 skipped** (~12 s): the models and their refusals, both
   analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, §6.4.3's coupled pair and
   §6.4.4 type 1's group counted by hand, determinism), the daily grids, the project document, the
@@ -147,5 +147,4 @@
   file's samples, so `linked_inputs` raises `LinkedModelError` when the requested step differs (a
   6-hourly hindcast models a 4 h operation as 6 h: chapter 7's 185 h become 234 h, +26 %);
   *Resample to 1 h* is the way to an hourly grid, at interpolated samples' price.
-- **Documentation drift** in `README.md`: its MEDS-mnemonic paragraph still names the removed
-  `testfiles/c45159.csv`, and there is no *Licence* section (the application shows it under *Help*).
+- **Documentation drift**: `README.md` still names the removed `testfiles/c45159.csv` and has no *Licence* section (Help shows it).

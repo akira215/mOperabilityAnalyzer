@@ -4,6 +4,7 @@
     python packaging/make_release.py --no-build-core   # the core is already built
     python packaging/make_release.py --onefile         # a single executable
     python packaging/make_release.py --version 0.1.0   # override the version
+    python packaging/make_release.py --installer       # require the Windows installer
 
 PyInstaller cannot cross-compile, so each platform has to be built on its own
 machine; everything else is shared. The steps are the same everywhere:
@@ -18,8 +19,10 @@ machine; everything else is shared. The steps are the same everywhere:
    *updating* the file rather than overwriting it - a build matrix on three
    operating systems therefore ends up with one checksum list.
 
-The archive is a ``.zip`` on Windows (what users expect there) and a
-``.tar.gz`` elsewhere (it keeps the symlinks inside a macOS ``.app``).
+On Windows the archive is a *portable* ``.zip`` (``...-win-portable.zip``) and,
+when Inno Setup is available, a per-user *installer* (``...-win-installer.exe``)
+is compiled from the same staged bundle as well. Elsewhere the archive is a
+``.tar.gz`` (it keeps the symlinks inside a macOS ``.app``).
 """
 from __future__ import annotations
 
@@ -80,8 +83,19 @@ def arch_tag() -> str:
 
 
 def artifact_name(version: str) -> str:
-    """``MarineOperability-0.1.0-windows-x64`` (the archive's stem)."""
+    """The portable archive's stem.
+
+    Windows reads ``MarineOperability-0.1.0-win-portable`` (a folder to unzip
+    and run); the other platforms keep ``...-<platform>-<arch>``.
+    """
+    if sys.platform.startswith("win"):
+        return f"{NAME}-{version}-win-portable"
     return f"{NAME}-{version}-{platform_tag()}-{arch_tag()}"
+
+
+def installer_name(version: str) -> str:
+    """The Windows installer's stem: ``MarineOperability-0.1.0-win-installer``."""
+    return f"{NAME}-{version}-win-installer"
 
 
 def bundle_root() -> Path:
@@ -291,6 +305,75 @@ def archive(stage: Path, version: str) -> Path:
     return path
 
 
+# -- 4b. the Windows installer (Inno Setup) --------------------------------
+def installer_script() -> Path:
+    """The Inno Setup recipe that turns the staged bundle into an installer."""
+    return ROOT / "packaging" / "windows" / "marine_operability.iss"
+
+
+def find_iscc() -> Path | None:
+    """Locate Inno Setup's compiler (``ISCC.exe``), or ``None``.
+
+    ``INNO_SETUP_ISCC`` names it outright; otherwise ``PATH`` is searched and
+    then the standard install folders (the GitHub runners put Inno Setup 6 under
+    ``Program Files (x86)``). Returning ``None`` lets the caller decide whether
+    a missing compiler is fatal or merely skips the installer.
+    """
+    override = os.environ.get("INNO_SETUP_ISCC")
+    if override:
+        candidate = Path(override)
+        return candidate if candidate.is_file() else None
+    for name in ("ISCC", "iscc", "ISCC.exe"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    roots = [
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+    ]
+    for root in roots:
+        candidate = root / "Inno Setup 6" / "ISCC.exe"
+        if candidate.is_file():
+            return candidate
+    for root in roots:
+        if root.is_dir():
+            for candidate in sorted(root.glob("Inno Setup */ISCC.exe")):
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
+def build_installer(version: str, stage: Path, release_dir: Path) -> Path | None:
+    """Compile the per-user installer from the staged bundle with Inno Setup.
+
+    Returns the ``.exe`` it wrote, or ``None`` when Inno Setup is not installed
+    (the portable ``.zip`` still stands, so a local build may go without it).
+    ``make_release.py --installer`` turns "not installed" into an error instead.
+    """
+    iscc = find_iscc()
+    if iscc is None:
+        return None
+    print("[installer] building the per-user Windows installer with Inno Setup")
+    stem = installer_name(version)
+    command = [
+        str(iscc),
+        f"/DAppVersion={version}",
+        f"/DStageDir={stage}",
+        f"/DOutputDir={release_dir}",
+        f"/DOutputBaseFilename={stem}",
+    ]
+    icon = ROOT / "res" / "icons" / "app.ico"
+    if icon.is_file():
+        command.append(f"/DIconFile={icon}")
+    command.append(str(installer_script()))
+    if subprocess.run(command, cwd=ROOT).returncode != 0:
+        raise SystemExit("Inno Setup failed to build the installer (see the output above)")
+    path = release_dir / f"{stem}.exe"
+    if not path.is_file():
+        raise SystemExit(f"Inno Setup reported success but wrote no installer at {path}")
+    return path
+
+
 # -- 5. the release's own bookkeeping --------------------------------------
 def sha256(path: Path) -> str:
     """The SHA-256 of a file, read in blocks so a 300 MB bundle is fine."""
@@ -369,6 +452,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="package without asking the bundle whether it works",
     )
+    installer_group = parser.add_mutually_exclusive_group()
+    installer_group.add_argument(
+        "--installer",
+        action="store_true",
+        help="require the Windows installer (fail if Inno Setup is missing)",
+    )
+    installer_group.add_argument(
+        "--no-installer",
+        action="store_true",
+        help="do not build the Windows installer",
+    )
     options = parser.parse_args(argv)
 
     version = options.version or app_version()
@@ -387,16 +481,52 @@ def main(argv: list[str] | None = None) -> int:
     if not options.skip_selftest:
         selftest(built)
 
-    path = archive(stage_bundle(version, onefile=options.onefile), version)
+    stage = stage_bundle(version, onefile=options.onefile)
+    path = archive(stage, version)
     digest = sha256(path)
     release_dir = path.parent.parent
     checksums = write_checksums(release_dir, f"{path.parent.name}/{path.name}", digest)
+
+    installer = None
+    installer_digest = None
+    if sys.platform.startswith("win") and not options.onefile:
+        if options.no_installer:
+            print("      not building the Windows installer (--no-installer)")
+        else:
+            installer = build_installer(version, stage, path.parent)
+            if installer is None:
+                message = "Inno Setup (ISCC) was not found - the Windows installer was skipped"
+                if options.installer:
+                    raise SystemExit(
+                        f"{message}\n"
+                        "Install Inno Setup 6, or point INNO_SETUP_ISCC at ISCC.exe"
+                    )
+                print(f"      warning: {message}")
+            else:
+                installer_digest = sha256(installer)
+                checksums = write_checksums(
+                    release_dir,
+                    f"{installer.parent.name}/{installer.name}",
+                    installer_digest,
+                )
+    elif options.installer:
+        if sys.platform.startswith("win"):
+            print("      note: --installer packages the folder build; --onefile skips it")
+        else:
+            print("      note: --installer is Windows only; no installer is built here")
+
     info = write_build_info(path.parent, version)
 
     print()
     print(f"{APP_TITLE} {version} - {platform_tag()}-{arch_tag()}")
     print(f"  artifact   {path.relative_to(ROOT)}  ({path.stat().st_size / 2**20:.1f} MB)")
     print(f"  sha256     {digest}")
+    if installer is not None:
+        print(
+            f"  installer  {installer.relative_to(ROOT)}  "
+            f"({installer.stat().st_size / 2**20:.1f} MB)"
+        )
+        print(f"  sha256     {installer_digest}")
     print(f"  checksums  {checksums.relative_to(ROOT)}")
     print(f"  build info {info.relative_to(ROOT)}")
     return 0

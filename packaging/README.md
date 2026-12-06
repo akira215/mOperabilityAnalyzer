@@ -6,11 +6,12 @@ installing Python, Qt or a C++ compiler.
 | Path | What it is |
 | --- | --- |
 | `marine_operability.spec` | The PyInstaller recipe. One file for all three platforms: it finds the built `markov` library, bundles `res/`, stamps the version (`--version`), sets the icon and the Windows file properties, and builds a `.app` on macOS. |
-| `make_release.py` | Builds the C++ core with CMake, freezes the GUI, runs the bundle's `--selftest`, stages `LICENSE` + `README.txt` (+ `install.sh` on Linux) and archives everything into `releases/v<version>/<platform>/`, updating `SHA256SUMS.txt`. |
+| `make_release.py` | Builds the C++ core with CMake, freezes the GUI, runs the bundle's `--selftest`, stages `LICENSE` + `README.txt` (+ `install.sh` on Linux), archives everything into `releases/v<version>/<platform>/` and updates `SHA256SUMS.txt`. On Windows it also compiles the per-user Inno Setup installer from the same staged folder. |
 | `build_windows.ps1` | Creates `.venv`, installs `gui/requirements.txt` + PyInstaller, then runs `make_release.py`. |
 | `build_unix.sh` | The same for Linux and macOS. |
 | `linux/install.sh` | Ships inside the Linux archive: symlinks `~/.local/bin/marine-operability`, installs the icons into the hicolor theme and the desktop entry. |
-| `../.github/workflows/release.yml` | Runs `make_release.py` on `windows-latest`, `ubuntu-22.04`, `macos-13` and `macos-14`, so the macOS artifact is produced on a Mac. |
+| `windows/marine_operability.iss` | The Inno Setup recipe: a per-user installer (no administrator rights) with an uninstaller, Start-menu and optional desktop shortcuts, and an "uninstall the older version first" check. `make_release.py` compiles it with `ISCC`. |
+| `../.github/workflows/release.yml` | Runs `make_release.py` on `windows-latest`, `ubuntu-22.04` and `macos-15-intel`; the macOS leg is optional and builds the Intel archive (Apple silicon runs it under Rosetta). |
 
 ## Building locally
 
@@ -28,15 +29,19 @@ Both end with a line per artifact:
 
 ```
 Marine Operability Analysis 0.1.0 - windows-x64
-  artifact   releases\v0.1.0\windows\MarineOperability-0.1.0-windows-x64.zip  (61.4 MB)
+  artifact   releases\v0.1.0\windows\MarineOperability-0.1.0-win-portable.zip  (61.4 MB)
   sha256     6f1c...
+  installer  releases\v0.1.0\windows\MarineOperability-0.1.0-win-installer.exe  (17.2 MB)
+  sha256     2a9e...
   checksums  releases\v0.1.0\SHA256SUMS.txt
   build info releases\v0.1.0\windows\build-info-windows-x64.txt
 ```
 
 Useful switches (`python packaging/make_release.py --help`):
 `--version X.Y.Z` (default: `gui/app/__init__.py`), `--no-build-core`,
-`--onefile`, `--skip-selftest`.
+`--onefile`, `--skip-selftest`, `--installer` (require the Windows installer)
+and `--no-installer` (skip it). On Windows the installer is built automatically
+when Inno Setup is found.
 
 ## What ends up in `releases/v<version>/`
 
@@ -44,18 +49,37 @@ Useful switches (`python packaging/make_release.py --help`):
 releases/v0.1.0/
 ├── README.md                      user-facing download page
 ├── RELEASE_NOTES.md               what changed in this version
-├── SHA256SUMS.txt                 one line per archive, all platforms
-├── windows/MarineOperability-0.1.0-windows-x64.zip
+├── SHA256SUMS.txt                 one line per artifact, all platforms
+├── windows/MarineOperability-0.1.0-win-portable.zip
+├── windows/MarineOperability-0.1.0-win-installer.exe
 ├── linux/MarineOperability-0.1.0-linux-x64.tar.gz
-├── macos/MarineOperability-0.1.0-macos-arm64.tar.gz
+├── macos/MarineOperability-0.1.0-macos-x64.tar.gz
 └── <platform>/build-info-<platform>-<arch>.txt
 ```
 
 A `.zip` on Windows (what users expect there) and a `.tar.gz` elsewhere: tar
-keeps the symlinks and the executable bits inside a macOS `.app`.
+keeps the symlinks and the executable bits inside a macOS `.app`. The Windows
+`.exe` is the same portable folder wrapped in a per-user installer.
 
 The artifacts are build output, not sources - regenerate them rather than
 committing a new one by hand.
+
+## Windows installer (per-user)
+
+`make_release.py` also compiles `windows/marine_operability.iss` with Inno Setup
+when it is available (`ISCC` on `PATH`, under `Program Files (x86)\Inno Setup 6`,
+or named by `INNO_SETUP_ISCC`). The result needs **no administrator rights**: the
+program goes to `%LOCALAPPDATA%\Programs\Marine Operability Analysis`, the
+uninstall entry to `HKCU`, and the installer creates `unins000.exe` plus the
+"Apps & features" entry, so it is removed like any other program.
+
+When an installer finds a *different* version already installed it offers to
+uninstall it first, runs the old uninstaller silently, and - if the user
+declines - **stops** and asks them to uninstall it from Settings > Apps before
+running the installer again. A silent install (`/VERYSILENT`) skips the question
+and removes the old version itself. The installer is skipped (`--no-installer`,
+or simply no Inno Setup) without touching the portable `.zip`; `--installer`
+makes a missing Inno Setup an error, which is what CI uses.
 
 ## Verifying an artifact
 
@@ -82,14 +106,11 @@ libraries.
 ## Notes
 
 - **macOS is built by CI, not here.** PyInstaller cannot cross-compile, so the
-  `.app` comes from `.github/workflows/release.yml`, which has two legs:
-  `macos-15-intel` (x86_64; `macos-13` is retired and its jobs queue forever) and
-  `macos-latest` (Apple silicon, built natively). The arm64 runners are refused on
-  a plan that does not include them - "The configuration
-  'macos-14-arm64-us-default' is not supported" - so both legs are optional and a
-  release is never held back by one; if the arm64 archive is missing, Apple
-  silicon runs the Intel build under Rosetta. The bundle is not signed or
-  notarised: the first start needs right-click -> Open, or
+  `.app` comes from `.github/workflows/release.yml`, which builds it on
+  `macos-15-intel` (x86_64; `macos-13` is retired and its jobs queue forever).
+  That leg is optional, so a release is never held back by it, and Apple silicon
+  runs the Intel build under Rosetta. The bundle is not signed or notarised: the
+  first start needs right-click -> Open, or
   `xattr -dr com.apple.quarantine MarineOperability.app`.
 - **Windows without Visual Studio.** `make_release.py` retries the CMake
   configure step with the Ninja generator, which is how it builds here.

@@ -13,6 +13,10 @@
   `app/main.py` undoes it for the real GUI, see `systemPatterns.md`).
 - **Licence GPL-3.0** - `LICENSE` at the root. Nothing constrains the choice: PySide6 is LGPL,
   QtCharts ships in the same wheel and the icon builder needs no Pillow.
+- **Inno Setup 6** - only for the Windows installer (`packaging/windows/marine_operability.iss`),
+  compiled by `make_release.py` through `ISCC.exe` (pre-installed on `windows-latest`; locally
+  name it with `INNO_SETUP_ISCC`, or install it under `Program Files (x86)\Inno Setup 6`). The
+  portable `.zip` needs nothing beyond PyInstaller.
 
 ## Legacy / Reference (git-ignored)
 

@@ -7,7 +7,9 @@
 # install the GUI requirements plus PyInstaller, and hand over to
 # packaging/make_release.py - which builds the C++ core with CMake, freezes the
 # GUI, runs the bundle's --selftest and writes
-# releases\v<version>\windows\MarineOperability-<version>-windows-<arch>.zip.
+# releases\v<version>\windows\MarineOperability-<version>-win-portable.zip and,
+# when Inno Setup 6 is installed, MarineOperability-<version>-win-installer.exe
+# beside it.
 #
 # Everything this needs is installed into .venv, so nothing is added to the
 # machine's own Python.

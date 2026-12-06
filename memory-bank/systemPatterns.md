@@ -169,6 +169,15 @@ Layered, with the heavy computation isolated from the UI:
   frame it comes back down to (`normalGeometry()` only as the fallback: the offscreen plugin reports the
   maximised rectangle there).
 
+- **The release artifacts come from one script, the Windows installer from one recipe**:
+  `packaging/make_release.py` is the only builder (CI runs it unchanged). On Windows it
+  produces `-win-portable.zip` and, when Inno Setup is found, invokes `ISCC` on
+  `packaging/windows/marine_operability.iss`. The recipe is per-user
+  (`PrivilegesRequired=lowest`, `{autopf}` = `%LOCALAPPDATA%\Programs`, `HKCU`), writes a
+  real uninstaller, and its `InitializeSetup` uninstalls a different (older) version first -
+  after a prompt, or automatically when silent - aborting if the user declines. PyInstaller
+  cannot cross-compile, so the macOS `.app` is built only on `macos-15-intel`.
+
 ## Component Relationships
 
 - `core/include/markov.h` - the ABI (`markov_prepare`, `run`, `ecdf_table`, `monthly`, `cross`,
