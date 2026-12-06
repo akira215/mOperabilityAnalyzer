@@ -86,11 +86,25 @@ idempotent - a re-run adds the archive it could not build the first time.
 - `./core/build/markov_selftest` -> **all checks passed**; the C++ core was not touched.
 - Every artifact still runs its own `--selftest` before it is packaged, so a bundle
   that cannot start is never archived.
-- **The `.iss` is compiled in CI, not here**: Inno Setup is not installed on the
-  development machine. The recipe and the Python that drives it were exercised locally
-  (`py_compile`, `--help`, workflow YAML parse); this release is the first time the
-  installer itself is produced, installed, upgraded and uninstalled - the Windows job,
-  and a manual run of the `.exe`, are what prove it.
+- **The installer is built, installed, upgraded and removed - not merely reviewed.** The
+  first run of the Windows job stopped in `ISCC.exe` with *Unknown preprocessor directive*:
+  the recipe continued messages with `#13#10` at the start of a line, and Inno's
+  preprocessor reads a leading `#` as a directive of its own. The line break is now the
+  `NewLine` constant in `[Code]`, and the recipe compiles with the same Inno Setup 6.7.1
+  the runner carries (about a minute, a 52 MB `.exe`).
+- Building that `.exe` here found two further defects, both fixed: with no
+  `DefaultGroupName` Inno created a Start-menu folder literally called `(Default)`, and a
+  silent reinstall of the *same* version still asked its "already installed" question
+  instead of taking the yes path the different-version case takes. Verified with
+  `/VERYSILENT`: install -> files under `%LOCALAPPDATA%\Programs\Marine Operability
+  Analysis`, uninstall key `..._is1` reporting `DisplayVersion 0.3.0`, both shortcuts in
+  *Start > Marine Operability Analysis*, the installed `--selftest` exiting 0 -> reinstall
+  over the same version (exit 0, no dialog) -> uninstall through the registered
+  `UninstallString` (files, key and shortcuts gone).
+- **A failing build says why**: the build step re-emits the last ten lines of its log as
+  `::error::` annotations, because a step log needs repository credentials while
+  annotations are public. It used to emit forty, and GitHub shows the first ten of them -
+  the PyInstaller progress lines, never the error. Ten *last* lines is the whole budget.
 
 ## Upgrading from 0.2.0
 

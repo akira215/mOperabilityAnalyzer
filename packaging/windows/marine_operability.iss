@@ -47,7 +47,10 @@ AppUpdatesURL=https://github.com/akira215/mOperabilityAnalyzer/releases
 VersionInfoVersion={#AppVersion}
 ; {autopf} is %LOCALAPPDATA%\Programs for a per-user install.
 DefaultDirName={autopf}\Marine Operability Analysis
-; The Start Menu group is fixed, so there is no page asking for its name.
+; The Start Menu group is fixed, so there is no page asking for its name - but it
+; has to be *named*: without DefaultGroupName the group is literally "(Default)",
+; a folder nobody looks in.
+DefaultGroupName=Marine Operability Analysis
 DisableProgramGroupPage=yes
 ; Per-user install: no administrator rights and no elevation prompt.
 PrivilegesRequired=lowest
@@ -90,6 +93,13 @@ Name: "{autodesktop}\Marine Operability Analysis"; Filename: "{app}\MarineOperab
 Filename: "{app}\MarineOperability.exe"; Description: "{cm:LaunchProgram,Marine Operability Analysis}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+{ A message that runs over several lines needs a line break between them. It is
+  spelled once, here: a continuation line may not begin with #13, because the
+  preprocessor reads a leading # as a directive of its own and stops the compile
+  with "Unknown preprocessor directive". }
+const
+  NewLine = #13#10;
+
 { The per-user uninstall key Inno Setup writes for the AppId above. }
 function QueryUninstallValue(const Name: String; var Value: String): Boolean;
 begin
@@ -109,13 +119,16 @@ begin
   if not QueryUninstallValue('DisplayVersion', PrevVersion) then
     Exit;
 
-  { The same version is already here - offer a reinstall over it. }
+  { The same version is already here - offer a reinstall over it. A silent Setup
+    cannot answer the question, so it reinstalls without asking, exactly like the
+    different-version path below. }
   if PrevVersion = '{#AppVersion}' then
   begin
-    if MsgBox('Marine Operability Analysis {#AppVersion} is already installed.' + #13#10 +
-              'Reinstall it over the existing copy?',
-              mbConfirmation, MB_YESNO) = IDNO then
-      Result := False;
+    if not WizardSilent then
+      if MsgBox('Marine Operability Analysis {#AppVersion} is already installed.' + NewLine +
+                'Reinstall it over the existing copy?',
+                mbConfirmation, MB_YESNO) = IDNO then
+        Result := False;
     Exit;
   end;
 
@@ -124,9 +137,9 @@ begin
   if not WizardSilent then
   begin
     Question := 'Version ' + PrevVersion + ' of Marine Operability Analysis is installed.' +
-                #13#10 + #13#10 +
+                NewLine + NewLine +
                 'This installer is version {#AppVersion}. Uninstall the older version' +
-                #13#10 + 'first, then install this one?';
+                NewLine + 'first, then install this one?';
     if MsgBox(Question, mbConfirmation, MB_YESNO) = IDNO then
     begin
       MsgBox('Setup cannot continue while version ' + PrevVersion + ' is installed.' + #13#10 +
@@ -140,7 +153,7 @@ begin
   if not QueryUninstallValue('UninstallString', PrevUninstaller) or (PrevUninstaller = '') then
   begin
     MsgBox('The installed version was found, but its uninstaller could not be located.' +
-           #13#10 +
+           NewLine +
            'Uninstall it from Settings > Apps, then run this installer again.',
            mbError, MB_OK);
     Result := False;
@@ -151,7 +164,7 @@ begin
               '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
   begin
     MsgBox('The older version could not be uninstalled automatically (exit code ' +
-           IntToStr(ResultCode) + ').' + #13#10 +
+           IntToStr(ResultCode) + ').' + NewLine +
            'Uninstall it from Settings > Apps, then run this installer again.',
            mbError, MB_OK);
     Result := False;
@@ -168,7 +181,7 @@ begin
   end;
   if QueryUninstallValue('DisplayVersion', PrevVersion) then
   begin
-    MsgBox('The older version is still being removed.' + #13#10 +
+    MsgBox('The older version is still being removed.' + NewLine +
            'Wait a moment and run this installer again.',
            mbError, MB_OK);
     Result := False;

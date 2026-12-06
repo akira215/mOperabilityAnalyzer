@@ -16,7 +16,12 @@
 - **Inno Setup 6** - only for the Windows installer (`packaging/windows/marine_operability.iss`),
   compiled by `make_release.py` through `ISCC.exe` (pre-installed on `windows-latest`; locally
   name it with `INNO_SETUP_ISCC`, or install it under `Program Files (x86)\Inno Setup 6`). The
-  portable `.zip` needs nothing beyond PyInstaller.
+  portable `.zip` needs nothing beyond PyInstaller. Since 0.3.0 it is installed **on this
+  machine too** - 6.7.1, the version the runner carries, per-user under
+  `%TEMP%\InnoSetup671` - so `INNO_SETUP_ISCC=%TEMP%\InnoSetup671\ISCC.exe` compiles the
+  recipe and `ISCC` output can be read here instead of guessed from CI. Gotcha: a `[Code]`
+  continuation line may not begin with `#13#10` - the preprocessor reads a leading `#` as a
+  directive and aborts with "Unknown preprocessor directive" (use the `NewLine` constant).
 
 ## Legacy / Reference (git-ignored)
 

@@ -106,7 +106,10 @@ jobs:
       # The output is tee'd to build/packaging/build.log, and a failure re-emits
       # its tail as ::error:: annotations. Reading a step log needs repository
       # credentials, while annotations are part of the run's public result - so a
-      # failing runner explains itself to whoever looks at the run.
+      # failing runner explains itself to whoever looks at the run. The tail is
+      # the last ten lines, not forty: a step shows ten annotations and keeps the
+      # first ten emitted, so a longer tail would publish its beginning and hide
+      # the error at its end.
       - name: Build, verify and package
         shell: bash
         env:
@@ -126,9 +129,12 @@ jobs:
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then
+            # Ten is the most a step shows, and GitHub keeps the *first* ten
+            # emitted - so emit the last ten lines of the log, where the error
+            # is, instead of the first ten of a longer tail.
             while IFS= read -r line; do
               echo "::error::$line"
-            done < <(tail -n 40 "$log")
+            done < <(tail -n 10 "$log")
             exit "$status"
           fi
 

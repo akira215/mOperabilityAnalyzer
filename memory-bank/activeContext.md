@@ -2,31 +2,27 @@
 
 ## Current Work Focus
 
-**Windows packaging reworked for the next release.** Windows now ships two assets:
-`MarineOperability-<ver>-win-portable.zip` (renamed from `-windows-x64`) and a
-per-user `MarineOperability-<ver>-win-installer.exe` built with Inno Setup - no
-administrator rights, an uninstaller and an "uninstall the older version first"
-check. The `macos-arm64` leg is gone; macOS is Intel only (`macos-x64`, Rosetta on
-Apple silicon). Validated locally: `py_compile`, `--help`, workflow YAML parse. The
-`.iss` compiles only in CI (Inno Setup is not installed here).
+**Publishing 0.3.0.** `main` carries "Release 0.3.0" with the annotated tag `v0.3.0`. The
+first run (47670697806) passed Linux + macOS and failed Windows in the new Inno Setup step;
+the fix is committed and the tag is being re-pointed so the release publishes from a tree
+that contains it.
 **514 tests green** (`python -m pytest tests -q`, ~12 s; exit code after the summary
 line can be non-zero - pre-existing Qt/core teardown).
 
-## Last Session - packaging: portable zip + per-user installer
+## Last Session - 0.3.0: the Windows installer, and the build that proved it
 
-- `packaging/make_release.py` - `artifact_name()` -> `-win-portable`;
-  `installer_name()`, `find_iscc()` (`INNO_SETUP_ISCC` -> PATH -> Program Files),
-  `build_installer()` (ISCC with `/D` defines); mutually exclusive `--installer` /
-  `--no-installer` (default: auto-detect, warn + skip). Checksums cover the `.exe`.
-- `packaging/windows/marine_operability.iss` (new) - `PrivilegesRequired=lowest`,
-  `{autopf}`, fixed `AppId`, uninstaller + Start-menu/desktop icons, and
-  `InitializeSetup`: same version -> "reinstall?"; different -> offer a silent
-  uninstall, abort if declined; `/VERYSILENT` auto-takes the yes path.
-- `.github/workflows/release.yml` - `macos-arm64` removed; Windows passes
-  `--installer` (a missing Inno Setup fails the job); checksum/publish `find`
-  also matches `*.exe`.
-- `.gitignore` - `releases/*/*/*.exe`; `packaging/README.md` and
-  `packaging/build_windows.ps1` document the new assets.
+- Tagged and pushed 0.3.0; the Windows job failed in step 9 (`Build, verify and package`),
+  so `publish` was skipped.
+- Cause: `ISCC.exe` -> *Unknown preprocessor directive* at `.iss` line 127 - a `[Code]`
+  continuation line began with `#13#10`. Fixed with a `NewLine` const.
+- Diagnosed without `gh` or credentials: annotations are public, but a step shows only ten
+  and keeps the *first* ten emitted - so `release.yml` now emits `tail -n 10`, not 40.
+- Building and **installing** the `.exe` here found two more defects: no
+  `DefaultGroupName` -> a Start-menu folder literally named `(Default)`, and a silent
+  same-version reinstall still raised its question. Both fixed and verified (install ->
+  reinstall -> uninstall, all silent, key + shortcuts gone).
+- Inno Setup 6.7.1 now installed per-user here (`%TEMP%\InnoSetup671`, via
+  `INNO_SETUP_ISCC`), so the recipe compiles locally instead of only in CI.
 
 ## Release Recipe (repeatable)
 
@@ -48,11 +44,10 @@ line can be non-zero - pre-existing Qt/core teardown).
 
 ## Next Steps
 
-- Nothing open on the release itself.
+- Re-point `v0.3.0` at the fix, push `main` + the tag, watch the run to `completed / success`
+  (`macos-x64` may fail - it is `optional`).
+- Copy the published `SHA256SUMS.txt` into `releases/v0.3.0/` and push (recipe step 5).
 - Remaining backlog lives in `progress.md`: Module E type 2, higher-order chains, polish.
-- Next release exercises the installer in CI: confirm the `.iss` compiles on
-  `windows-latest`, then that the installer installs, upgrades (old version removed)
-  and uninstalls.
 
 ## Blockers / Known Limits
 
