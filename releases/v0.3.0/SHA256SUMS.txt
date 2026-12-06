@@ -1,0 +1,4 @@
+5fedbf962d1a8a0b77f5618649995d64f2029426d13c9c6752bc34d711d1f9ea  linux/MarineOperability-0.3.0-linux-x64.tar.gz
+1196131922abcaaa923c069e68b07ae929d784fdb63723aff2c052373886987b  macos/MarineOperability-0.3.0-macos-x64.tar.gz
+82db305939b5dee821b050c6d1eb803b4dab95a10567d39780a656640fddc5a6  windows/MarineOperability-0.3.0-win-installer.exe
+786755da5d9357eba278b9b4da23a0a0b4184c55e5cc4db9cc2cf07a8ee9c0cb  windows/MarineOperability-0.3.0-win-portable.zip

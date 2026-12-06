@@ -2,10 +2,9 @@
 
 ## Current Work Focus
 
-**Publishing 0.3.0.** `main` carries "Release 0.3.0" with the annotated tag `v0.3.0`. The
-first run (47670697806) passed Linux + macOS and failed Windows in the new Inno Setup step;
-the fix is committed and the tag is being re-pointed so the release publishes from a tree
-that contains it.
+**0.3.0 is published** (run 47671999599, all four jobs green) - the first release whose Windows
+installer was installed, reinstalled and uninstalled *here* before tagging. The fix that unblocked
+it is `224fefd`, and the tag was re-pointed to it, so the published tree contains the fix.
 **514 tests green** (`python -m pytest tests -q`, ~12 s; exit code after the summary
 line can be non-zero - pre-existing Qt/core teardown).
 
@@ -44,9 +43,9 @@ line can be non-zero - pre-existing Qt/core teardown).
 
 ## Next Steps
 
-- Re-point `v0.3.0` at the fix, push `main` + the tag, watch the run to `completed / success`
-  (`macos-x64` may fail - it is `optional`).
-- Copy the published `SHA256SUMS.txt` into `releases/v0.3.0/` and push (recipe step 5).
+- Nothing is open on 0.3.0: the published `SHA256SUMS.txt` is committed in `releases/v0.3.0/`.
+- Next release: **compile and install the installer before tagging** - `ISCC` now runs here, and
+  the two defects this cycle found were both invisible to a reading of the `.iss`.
 - Remaining backlog lives in `progress.md`: Module E type 2, higher-order chains, polish.
 
 ## Blockers / Known Limits

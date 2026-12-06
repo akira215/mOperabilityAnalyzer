@@ -84,8 +84,12 @@
   heat map palette and one folder per family of dialogs; every failure means "defaults".
 - **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) - one
   *onedir* bundle per platform (`make_release.py`: CMake + Ninja -> PyInstaller -> `--selftest` gate
-  -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on windows / ubuntu-22.04 /
-  macos-15-intel; Windows also gets a per-user Inno Setup installer (`.iss`: no admin, uninstaller).
+  -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on windows-latest / ubuntu-22.04 /
+  macos-15-intel; Windows also gets a per-user Inno Setup installer (`.iss`: no admin, uninstaller,
+  its own Start-menu group, same-version reinstall and a silent uninstall of an older version). The
+  `.iss` is compiled *and* exercised here with the runner's Inno Setup 6.7.1: silent install ->
+  same-version reinstall -> uninstall through the registered `UninstallString` leaves no folder,
+  uninstall key or shortcut behind.
 - **Tests** (`tests/`) - **514 passed, 0 skipped** (~12 s): the models and their refusals, both
   analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, §6.4.3's coupled pair and
   §6.4.4 type 1's group counted by hand, determinism), the daily grids, the project document, the
@@ -114,12 +118,13 @@
 - `python -m pytest tests -q` -> **514 passed, 0 skipped** (~12 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
-- **v0.2.0 is published** on GitHub (tag `v0.2.0`, CI run 47608848911) with the
-  `windows-x64` (77.8 MB), `linux-x64` (114.6 MB) and `macos-x64` (64.6 MB) archives and
-  `SHA256SUMS.txt`; `macos-arm64` was refused by the runner plan (`optional`, as in 0.1.0).
-  The checksums are committed in `releases/v0.2.0/`. **v0.1.0** remains published beside it
-  (windows 74.1 MB, linux 109.2 MB, macos 61.5 MB); the CI Linux tarball runs `--selftest`
-  in WSL. The macOS `.app` has never been launched, only built.
+- **v0.3.0 is published** on GitHub (tag `v0.3.0`, CI run 47671999599, all four jobs green) with
+  `win-installer.exe` (52.9 MB), `win-portable.zip` (76.0 MB), `linux-x64.tar.gz` (111.9 MB),
+  `macos-x64.tar.gz` (63.1 MB) and `SHA256SUMS.txt`, committed in `releases/v0.3.0/`. **v0.2.0**
+  (`windows-x64` 77.8 MB, linux 114.6 MB, macos 64.6 MB) and **v0.1.0** remain published beside it;
+  `macos-arm64` was refused by the runner plan (`optional`, as in 0.1.0). The CI Linux tarball runs
+  `--selftest` in WSL, the Windows installer was installed, reinstalled and removed here, and the
+  macOS `.app` has never been launched - only built.
 - **A session is one `.mopr`**: *Save project* writes the record, the plan and the run together - the
   table's ECDF rows, the monthly analysis's numbers and the daily graph's six curves - and *Open
   project* restores all five tabs (tab 5's monthly frame and *Show graph* included) without
