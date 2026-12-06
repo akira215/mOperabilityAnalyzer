@@ -376,10 +376,10 @@ a strip over the mapping offers the grid with the arithmetic that makes it worth
 the grid is on screen — its rows are not the file's rows — so the measured record is
 switched back to first.
 
-The two switches and **Remove Negatives** are one column of buttons under a single
+The two switches and the two deletions are one column of buttons under a single
 **Edit** caption, standing beside the column mapping: the form on the left says what a
-column is bound to, the three buttons on its right say what is then done to the record,
-stacked top down in the order they are used in. All three act on the same in-memory
+column is bound to, the four buttons on its right say what is then done to the record,
+stacked top down in the order they are used in. All of them act on the same in-memory
 record and are rebuilt by the same refresh — a re-bound column or a deleted row goes
 through them all, so none can leave a stale copy behind. **Remove Negatives** deletes
 every row that holds a value below zero in any bound quantity: a negative height,
@@ -390,10 +390,29 @@ with warnings ..."). It is a deletion like any other — the record on screen lo
 sample, the CSV file is not touched, **Restore deleted row(s)** in the preview's
 right-click menu brings the rows back — and it is refused while an interpolated
 record is on screen (a filled gap or the 1 h grid: those hours are not the file's
-rows), exactly like a context-menu deletion. An empty press reports that nothing was
-deleted, and a record whose every row is negative is left alone rather than emptied:
-at least one sample has to remain. Because a deleted row really is gone, the record
-keeps the holes it leaves — *Fill gaps* is the press that follows.
+rows), exactly like a context-menu deletion. The button is live only when it has
+something to drop: a record with no value below zero in any bound quantity keeps it
+greyed, with that reason in its tooltip, and a record whose every row is negative is
+left alone rather than emptied — at least one sample has to remain. Because a deleted
+row really is gone, the record keeps the holes it leaves — *Fill gaps* is the press
+that follows.
+
+**Remove above**, beside it, is the same deletion with a rule the user sets: it asks
+which bound quantity to read and which value to compare with — Hs, Tp, wind speed or
+current speed, and a value in that quantity's unit — counts what the answer would drop,
+and drops every row at or above the value, the sample sitting exactly on it included,
+since the value is the limit named rather than a measurement to keep. That is the
+button for a hindcast that writes a sentinel where it has no measurement (the 99 m
+waves of `Noaa41010h1990-2011_rd.csv`) and for a study that is only about the sea
+states below a limit. **OK** stays greyed until the answer would delete something but
+not everything — a value no sample reaches is nothing to remove and a value every
+sample reaches would leave no record, exactly as with the rule below zero — and the
+line under the two fields says which case is on screen, counting the rows the answer
+would drop ("2250 of 183444 row(s) hold Hs at or above 99 m and would be deleted").
+The value starts at 0, where **OK** is greyed, so a quick **OK** cannot delete
+measured rows: the threshold is the user's decision, not a guess of ours. The
+deletion is again in memory only, refused while an interpolated record is on screen,
+and **Restore deleted row(s)** brings the rows back.
 
 The preview shows **every sample** of the file: it is a lazy table model over the
 series arrays rather than a fixed set of table widgets, so a 74 000-row hindcast
@@ -409,6 +428,15 @@ select them (`Ctrl`/`Shift`-click for several) and right-click a cell **or its r
 number** for **Delete selected row(s)** / **Restore deleted row(s)**. Deleting never
 touches the CSV file; the excluded sample simply drops out of the series, the
 validation summary and the operability run.
+
+**Column statistics** stand beside the preview, above the validation summary: click
+a cell or a column heading and the panel names the quantity with its unit (`Hs (m)`)
+and prints its **Maximum**, **Minimum**, **Average** and **standard deviation** over
+the record on screen. Missing measurements (`NaN`) are left out of all four; the
+**Timestamp** column only names itself - a date is not a measured quantity, so its
+numbers read `-` - and so does a column with no value at all. The numbers follow the
+record: a re-bound column, a deleted row, a filled gap or the 1 h grid refreshes the
+same column without a new click, and an empty tab hides the panel.
 
 **Exceedance analysis (tab 2)** turns the file into a **range table** for Hs,
 windspeed or current — only the quantities the file contains are offered. The ranges

@@ -18,6 +18,11 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
 - **The Hs-Tp grid follows its controls and has one commit path**: Hs down the rows, Tp across, no
   *Rebuild* button (`_rebuild_from_controls` on each spin, `set_table()` re-points the spins behind a
   `_loading` guard, more than `MAX_CELLS = 2500` refused); `ActivityView._edit_grid` is the only writer.
+- **A column summary reads the series, not the cells**: `ImportView`'s *Column statistics* panel (above
+  the validation summary) is filled on `preview.clicked` / `header.sectionClicked` from
+  `field_names` + the series arrays through `numeric_statistics()` - so a re-bound column, a deletion,
+  a filled gap or the 1 h grid refreshes the same column, and the names come from `base_headers`
+  (unit included, source column in the tooltip), never from a second copy of the numbers.
 
 ## Charts
 
@@ -58,9 +63,20 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   `ActivityView.sequenceOpened` only when a plan file was read, so `MainWindow._show_metocean_tab` /
   `_show_activity_tab` never move the page for a dialog the user backed out of.
 - **One *Edit* frame beside the mapping, each button greyed with its reason**: *Fill gaps* / *Undo*,
-  *Resample to 1 h* / *Use original record*, *Remove Negatives* - `gap_fill_refusal()` and
-  `_interpolated_view_reason()` are what disables them, and a derived record keeps saying so (a warning
-  row, a status count, `_filled` / `_h`).
+  *Resample to 1 h* / *Use original record*, *Remove Negatives*, *Remove above* - `gap_fill_refusal()`
+  and `_interpolated_view_reason()` are what disables them, and a derived record keeps saying so (a
+  warning row, a status count, `_filled` / `_h`). The two deletions have a second gate: a record with
+  nothing below zero has nothing to clean (`remove_negatives_refusal()`), and a record with no quantity
+  to compare a value with - or an answer that would delete nothing or everything - cannot be cut down
+  either (`remove_above_refusal()`, which takes the field and the value). One refusal string drives
+  both the enabled state and the tooltip prefix.
+- **A press that needs a parameter opens a dialog and only then deletes**: *Remove above* builds a
+  `RemoveAboveDialog` (quantity combo of the record's own `available_value_fields()`, one
+  `QDoubleSpinBox` in that quantity's unit, a count line under them, *OK* disabled while the answer is
+  refused) and acts on `Accepted` + `choice()` alone - so *Cancel*, a closed window and a refused value
+  all leave the record untouched. The count and the gate are read from the model's mask
+  (`threshold_mask()`), never recomputed in the view, so the dialog cannot promise a different number
+  from the one the deletion then drops.
 - ***Simulation* holds the run**: *Simulation Settings...* opens `SimulationSettingsDialog` (five fields -
   the four of the run plus *points per month* - a cost line refreshed by every spin, a tooltip on every
   widget *and* its form label) and *Run Simulation* sweeps the tab's settings; both switch to the

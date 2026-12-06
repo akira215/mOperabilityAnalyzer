@@ -11,6 +11,7 @@ from app.models.metocean import (
     MetoceanFormatError,
     MetoceanSeries,
     ValidationIssue,
+    available_value_fields,
     can_fill_gaps,
     can_resample_hourly,
     expected_interval,
@@ -19,13 +20,17 @@ from app.models.metocean import (
     gap_fill_refusal,
     interp_spline,
     interval_text,
+    numeric_statistics,
     read_columns,
     read_csv_frame,
     read_head_lines,
     regular_grid,
+    remove_above_refusal,
+    remove_negatives_refusal,
     resample_hourly,
     save_series_csv,
     suggest_column_map,
+    value_field_spec,
 )
 
 
@@ -1140,4 +1145,200 @@ def test_negative_mask_flags_a_row_for_any_value_below_zero():
         wind_speed=None,
     )
     assert empty.negative_mask().tolist() == []
+
+
+def test_remove_negatives_refusal_names_the_record_and_the_reason():
+    """The gate on *Remove Negatives*: a record with nothing below zero waits."""
+    assert remove_negatives_refusal(None) == (
+        "Load a metocean file before cleaning it."
+    )
+
+    clean = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=3, freq="h"),
+        hs=np.array([0.0, 1.0, 2.0]),
+        tp=np.array([6.0, np.nan, 6.2]),
+        wind_speed=np.array([5.0, 5.1, 5.2]),
+    )
+    # A zero is a measurement and a NaN is a missing one: neither is below zero.
+    assert remove_negatives_refusal(clean) == (
+        "This record holds no value below zero in Hs, Tp, wind speed or current, "
+        "so there is nothing to remove."
+    )
+
+    # One value below zero - in any bound quantity - is enough to clean.
+    assert remove_negatives_refusal(
+        MetoceanSeries(
+            timestamps=pd.date_range("2020-01-01", periods=3, freq="h"),
+            hs=np.array([0.0, 1.0, 2.0]),
+            tp=None,
+            wind_speed=None,
+            current_speed=np.array([0.1, 0.2, -0.1]),
+        )
+    ) == ""
+
+
+def test_threshold_mask_flags_the_rows_at_or_above_the_value():
+    """The mask behind *Remove above*: one quantity, ``>=``, and never a NaN."""
+    series = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=4, freq="h"),
+        hs=np.array([1.0, 2.0, 2.5, np.nan]),
+        tp=np.array([6.0, 7.0, 8.0, 6.5]),
+        wind_speed=np.array([5.0, 15.0, 5.2, 5.3]),
+    )
+    # The sample sitting exactly on the value counts as above it - the value is the
+    # limit the user named - and the NaN is a missing measurement, not a height.
+    assert series.threshold_mask("hs", 2.0).tolist() == [False, True, True, False]
+
+    # Each quantity reads its own column: a high wind leaves the waves alone.
+    assert series.threshold_mask("wind_speed", 10.0).tolist() == [
+        False,
+        True,
+        False,
+        False,
+    ]
+    assert series.threshold_mask("tp", 8.0).tolist() == [False, False, True, False]
+
+    # A value above every sample, a quantity the file does not carry and an empty
+    # record flag nothing.
+    assert not series.threshold_mask("hs", 99.0).any()
+    assert not series.threshold_mask("current_speed", 0.0).any()
+    empty = MetoceanSeries(
+        timestamps=pd.DatetimeIndex([]),
+        hs=np.array([]),
+        tp=None,
+        wind_speed=None,
+    )
+    assert empty.threshold_mask("hs", 0.0).tolist() == []
+
+
+def test_a_threshold_is_compared_with_a_quantity_not_with_the_time_axis():
+    """``value_field_spec`` names what a value can be compared with, and nothing else."""
+    assert value_field_spec("hs") == ("Hs", "m")
+    assert value_field_spec("tp") == ("Tp", "s")
+    assert value_field_spec("wind_speed") == ("wind speed", "m/s")
+    assert value_field_spec("current_speed") == ("current speed", "m/s")
+    # The timestamp holds a date, so it has no value to compare with - and a name
+    # that is no field at all is refused just the same, listing what there is.
+    for field_name in ("timestamps", "hs_measured", ""):
+        with pytest.raises(ValueError) as refusal:
+            value_field_spec(field_name)
+        assert "No value can be compared with" in str(refusal.value)
+        assert "hs, tp, wind_speed, current_speed" in str(refusal.value)
+
+    series = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=2, freq="h"),
+        hs=np.array([1.0, 2.0]),
+        tp=None,
+        wind_speed=None,
+    )
+    with pytest.raises(ValueError):
+        series.threshold_mask("timestamps", 1.0)
+
+
+def test_available_value_fields_lists_the_quantities_the_record_carries():
+    """The dialog offers the record's own quantities, in the tab's order."""
+    assert available_value_fields(None) == []
+    series = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=2, freq="h"),
+        hs=np.array([1.0, 2.0]),
+        tp=None,
+        wind_speed=np.array([5.0, 6.0]),
+        current_speed=np.array([0.1, 0.2]),
+    )
+    assert available_value_fields(series) == ["hs", "wind_speed", "current_speed"]
+
+    # A wave-only file offers Hs alone; a record with nothing bound offers none.
+    assert available_value_fields(
+        MetoceanSeries(
+            timestamps=pd.date_range("2020-01-01", periods=2, freq="h"),
+            hs=np.array([1.0, 2.0]),
+            tp=None,
+            wind_speed=None,
+        )
+    ) == ["hs"]
+    assert available_value_fields(
+        MetoceanSeries(
+            timestamps=pd.date_range("2020-01-01", periods=2, freq="h"),
+            hs=None,
+            tp=None,
+            wind_speed=None,
+        )
+    ) == []
+
+
+def test_remove_above_refusal_names_the_choice_and_the_reason():
+    """The gate on *Remove above*: a button without a record, a dialog without rows."""
+    assert remove_above_refusal(None) == (
+        "Load a metocean file before removing its rows."
+    )
+
+    waves = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=4, freq="h"),
+        hs=np.array([1.0, 2.0, 2.5, 3.0]),
+        tp=np.array([6.0, 7.0, 8.0, 6.5]),
+        wind_speed=None,
+    )
+    # Without a choice it is the gate on the button, and this record can act.
+    assert remove_above_refusal(waves) == ""
+    assert remove_above_refusal(waves, "hs") == ""  # no value yet: nothing to judge
+
+    # A record with nothing bound has no quantity to compare a value with.
+    assert remove_above_refusal(
+        MetoceanSeries(
+            timestamps=pd.date_range("2020-01-01", periods=2, freq="h"),
+            hs=None,
+            tp=None,
+            wind_speed=None,
+        )
+    ) == (
+        "This record holds no Hs, Tp, wind speed or current, so no value can be "
+        "compared with a threshold."
+    )
+
+    # The gate on the choice itself, in the words the dialog prints: nothing above a
+    # value of 99 m, and nothing left if every sample is at or above 1 m.
+    assert remove_above_refusal(waves, "hs", 99.0) == (
+        "No sample holds Hs at or above 99 m, so there is nothing to remove."
+    )
+    assert remove_above_refusal(waves, "hs", 1.0) == (
+        "Every sample holds Hs at or above 1 m - at least one sample must remain."
+    )
+    # A deletion is what lies between the two, and a whole unit and a fraction are
+    # spelled as they were typed.
+    assert remove_above_refusal(waves, "hs", 2.0) == ""
+    assert remove_above_refusal(waves, "tp", 8.0) == ""
+    assert remove_above_refusal(waves, "tp", 8.5) == (
+        "No sample holds Tp at or above 8.5 s, so there is nothing to remove."
+    )
+
+
+    """The four numbers the import tab prints beside the preview, and how many."""
+    stats = numeric_statistics([1.0, 1.2, 1.4])
+    assert stats.count == 3
+    assert stats.maximum == pytest.approx(1.4)
+    assert stats.minimum == pytest.approx(1.0)
+    assert stats.mean == pytest.approx(1.2)
+    # Population standard deviation (ddof=0), not the sample one.
+    assert stats.std == pytest.approx(np.std([1.0, 1.2, 1.4]))
+
+
+def test_numeric_statistics_leaves_missing_measurements_out():
+    """A NaN is no measurement: it neither lowers a minimum nor counts as a zero."""
+    stats = numeric_statistics(np.array([2.0, np.nan, 4.0, np.inf, -np.inf]))
+    assert stats.count == 2
+    assert stats.maximum == pytest.approx(4.0)
+    assert stats.minimum == pytest.approx(2.0)
+    assert stats.mean == pytest.approx(3.0)
+    assert stats.std == pytest.approx(1.0)
+
+
+def test_numeric_statistics_of_a_column_without_values_is_empty():
+    """Nothing loaded, an empty column and an all-NaN one all read ``-``."""
+    for no_values in (None, [], np.array([np.nan, np.nan])):
+        stats = numeric_statistics(no_values)
+        assert stats.count == 0
+        assert stats.maximum is None
+        assert stats.minimum is None
+        assert stats.mean is None
+        assert stats.std is None
 

@@ -45,7 +45,10 @@ from ..models.metocean import (
     find_gaps,
     gap_fill_refusal,
     interval_text,
+    numeric_statistics,
     read_columns,
+    remove_above_refusal,
+    remove_negatives_refusal,
     read_csv_frame,
     read_head_lines,
     resample_hourly,
@@ -54,6 +57,7 @@ from ..models.metocean import (
 )
 from .csv_layout_dialog import CsvLayoutDialog
 from .metocean_table_model import MetoceanTableModel
+from .remove_above_dialog import RemoveAboveDialog
 
 _STATUS_IDLE = "gray"
 _STATUS_OK = "#1b5e20"
@@ -111,6 +115,25 @@ class ImportView(QWidget):
         "file on disk is not modified, and the preview's right-click menu puts "
         "them back."
     )
+    #: The sentinel button: a hindcast writes a value far above any measurement
+    #: where it has none (a 99 m wave, a 999 m/s wind), and a study often only wants
+    #: the sea states below a limit - so the quantity and the value are asked for.
+    REMOVE_ABOVE_LABEL = "Remove above"
+    REMOVE_ABOVE_HINT = (
+        "Delete every row whose chosen quantity (Hs, Tp, wind speed or current "
+        "speed) is at or above a value you type: a sentinel the hindcast wrote "
+        "instead of a measurement, or a sea state outside your case. The rows are "
+        "dropped from the record on screen only - the file on disk is not modified, "
+        "and the preview's right-click menu puts them back."
+    )
+    #: The numbers the column panel prints under the name, in display order:
+    #: (label key, caption). The key names the ``ColumnStatistics`` field read.
+    _STAT_ROWS = (
+        ("maximum", "Maximum"),
+        ("minimum", "Minimum"),
+        ("mean", "Average"),
+        ("std", "Standard deviation"),
+    )
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -140,6 +163,10 @@ class ImportView(QWidget):
         # Set while widths are applied programmatically, so the resize handler does
         # not treat our own changes as a user drag and re-balance them again.
         self._fitting_widths = False
+        # The preview column whose statistics the side panel shows, or None before
+        # there is a selection. Kept across a refresh so a re-bound column or a
+        # deleted row updates the same column's numbers instead of clearing them.
+        self._stats_column: int | None = None
         # True while the preview shows the series on an interpolated 1 h grid
         # (roadmap §4). A switch on the tab rather than a copy of the series, so a
         # re-bound column or a deleted row goes through the grid as well.
@@ -180,10 +207,12 @@ class ImportView(QWidget):
         # Everything that edits the record itself sits in one titled frame beside the
         # column mapping: the two switches (*Fill gaps*, *Resample to 1 h*) change
         # what the preview shows, *Remove Negatives* deletes the rows a hindcast
-        # sometimes carries with a value below zero. All three are rebuilt in the one
-        # refresh path, so none of them can leave a stale copy of the record behind.
-        # The buttons are stacked top down in the order a record is prepared in, which
-        # also keeps the frame narrow enough to stand beside the mapping form.
+        # sometimes carries with a value below zero, and *Remove above* the rows at
+        # or above a quantity and a value the user picks. All of them are rebuilt in
+        # the one refresh path, so none of them can leave a stale copy of the record
+        # behind. The buttons are stacked top down in the order a record is prepared
+        # in, which also keeps the frame narrow enough to stand beside the mapping
+        # form.
         self.edit_group = QGroupBox("Edit")
         edit_column = QVBoxLayout(self.edit_group)
         edit_column.setContentsMargins(8, 6, 8, 6)
@@ -206,8 +235,16 @@ class ImportView(QWidget):
         self.remove_negatives_button.setEnabled(False)  # nothing to clean before a load
         self.remove_negatives_button.clicked.connect(self._on_remove_negatives_clicked)
         edit_column.addWidget(self.remove_negatives_button)
-        # The three buttons take the height they ask for and the rest of the column
-        # is left empty: the frame is as tall as the mapping form it stands beside.
+        # Beside the negative rule sits the one the user sets: the same deletion,
+        # against a quantity and a value a dialog asks for (a sentinel such as a
+        # 99 m wave, or everything above the sea state of interest).
+        self.remove_above_button = QPushButton(self.REMOVE_ABOVE_LABEL)
+        self.remove_above_button.setToolTip(self.REMOVE_ABOVE_HINT)
+        self.remove_above_button.setEnabled(False)  # nothing to cut before a load
+        self.remove_above_button.clicked.connect(self._on_remove_above_clicked)
+        edit_column.addWidget(self.remove_above_button)
+        # The buttons take the height they ask for and the rest of the column is
+        # left empty: the frame is as tall as the mapping form it stands beside.
         edit_column.addStretch(1)
 
         # Proposal strip: a record coarser than the model's 1 h timestep is offered
@@ -304,6 +341,11 @@ class ImportView(QWidget):
         row_header.installEventFilter(self)
         self.preview_model = MetoceanTableModel()
         self.preview.setModel(self.preview_model)
+        # A left-click on a cell or on a column heading summarises that column in
+        # the panel beside the table. Row selection is untouched: a click still
+        # picks the row(s) to delete, and the panel just reads the column clicked.
+        self.preview.clicked.connect(self._on_preview_cell_clicked)
+        header.sectionClicked.connect(self._on_column_selected)
         splitter.addWidget(self.preview)
         # The issue list: what the validation found, beside the preview it is about.
         # Acting on it - filling the gaps, resampling, cleaning - is what the *Edit*
@@ -312,6 +354,10 @@ class ImportView(QWidget):
         issue_panel.setMaximumWidth(380)
         issue_layout = QVBoxLayout(issue_panel)
         issue_layout.setContentsMargins(0, 0, 0, 0)
+        # What the selected column holds, above the validation findings: they are
+        # both about the record on screen, and both read best beside the preview.
+        self.stats_group = self._build_statistics_group()
+        issue_layout.addWidget(self.stats_group)
         self.summary = QTextEdit()
         self.summary.setReadOnly(True)
         issue_layout.addWidget(self.summary, 1)
@@ -322,6 +368,40 @@ class ImportView(QWidget):
         self.status_label = QLabel("No data loaded.")
         self.status_label.setStyleSheet(f"color: {_STATUS_IDLE};")
         layout.addWidget(self.status_label)
+
+    def _build_statistics_group(self) -> QGroupBox:
+        """The panel that summarises the selected column, hidden until one is clicked.
+
+        Every number is read from the series arrays by ``_show_column_statistics``
+        when the column is picked, so it cannot drift from the table: there is no
+        second copy of the record to keep in step.
+        """
+        group = QGroupBox("Column statistics")
+        group.setToolTip(
+            "Click a cell or a column heading to read that column's name and unit, "
+            "maximum, minimum, average and standard deviation over the record on "
+            "screen."
+        )
+        form = QFormLayout(group)
+        self.stats_name_label = QLabel()
+        name_font = self.stats_name_label.font()
+        name_font.setBold(True)
+        self.stats_name_label.setFont(name_font)
+        self.stats_name_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        form.addRow("Column", self.stats_name_label)
+        self.stats_value_labels: dict[str, QLabel] = {}
+        for key, caption in self._STAT_ROWS:
+            label = QLabel()
+            label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            form.addRow(caption, label)
+            self.stats_value_labels[key] = label
+        group.setVisible(False)
+        return group
 
     # -- what the Metocean data menu does -----------------------------------
     def import_data(self) -> None:
@@ -544,6 +624,7 @@ class ImportView(QWidget):
         if series is None:
             self.preview_model.set_series(None)
             self.summary.clear()
+            self._clear_statistics()
             self._update_series_actions()
             self._show_status(
                 "Project loaded: it holds no metocean record.", _STATUS_IDLE
@@ -613,6 +694,7 @@ class ImportView(QWidget):
             self.series = None
             self.preview_model.set_series(None)
             self.summary.clear()
+            self._clear_statistics()
             self._forget_resampling()
             self._update_series_actions()
             self._show_status(f"Cannot load the data: {exc}", _STATUS_ERROR)
@@ -741,15 +823,26 @@ class ImportView(QWidget):
         # *Remove Negatives* deletes measured rows, so it goes with the same rule as
         # a context-menu deletion: while the tab shows a filled or an hourly record
         # there is no row of the file to drop, and the button is greyed with that
-        # reason ahead of what it does.
-        interpolated = self._interpolated_view_reason()
-        self.remove_negatives_button.setEnabled(
-            series is not None and not interpolated
-        )
+        # reason ahead of what it does. A record with nothing below zero has nothing
+        # to clean either, so the refusal says so and the button waits.
+        reason = self._interpolated_view_reason() or remove_negatives_refusal(series)
+        self.remove_negatives_button.setEnabled(not reason)
         self.remove_negatives_button.setToolTip(
-            f"{interpolated}\n\n{self.REMOVE_NEGATIVES_HINT}"
-            if interpolated
-            else self.REMOVE_NEGATIVES_HINT
+            self.REMOVE_NEGATIVES_HINT
+            if not reason
+            else f"{reason}\n\n{self.REMOVE_NEGATIVES_HINT}"
+        )
+        # *Remove above* deletes measured rows the same way, so it goes with the same
+        # rule: no deletion while a filled or an hourly record is on screen, and
+        # nothing to cut when the record carries no quantity a value can be compared
+        # with. Which quantity and which value is the user's decision, so it is asked
+        # for in a dialog after the press.
+        above_reason = self._interpolated_view_reason() or remove_above_refusal(series)
+        self.remove_above_button.setEnabled(not above_reason)
+        self.remove_above_button.setToolTip(
+            self.REMOVE_ABOVE_HINT
+            if not above_reason
+            else f"{above_reason}\n\n{self.REMOVE_ABOVE_HINT}"
         )
 
         self.proposal.setVisible(False)
@@ -986,6 +1079,78 @@ class ImportView(QWidget):
         finally:
             self._fitting_widths = False
         self._apply_column_widths()
+        # The panel reads the series, not the table, so a re-bound column or a
+        # deleted row has to be read again for the column that is on show.
+        self._refresh_statistics()
+
+    # -- column statistics --------------------------------------------------
+    def _on_preview_cell_clicked(self, index: QModelIndex) -> None:
+        """A clicked cell picks the column whose statistics are shown."""
+        if index.isValid():
+            self._on_column_selected(index.column())
+
+    def _on_column_selected(self, column: int) -> None:
+        """Remember ``column``, so a refresh keeps showing it, then fill the panel."""
+        self._stats_column = column
+        self._refresh_statistics()
+
+    def _refresh_statistics(self) -> None:
+        """Re-read the remembered column, or hide the panel when there is none."""
+        column = self._stats_column
+        if (
+            column is None
+            or self.series is None
+            or not 0 <= column < self.preview_model.columnCount()
+        ):
+            self._stats_column = None
+            self._show_column_statistics(None)
+            return
+        self._show_column_statistics(column)
+
+    def _show_column_statistics(self, column: int | None) -> None:
+        """Fill the panel with ``column``'s name, unit and four numbers.
+
+        The time axis only names itself: a date is not a measured quantity, so its
+        four numbers read ``-`` rather than a range of clock ticks. An empty or
+        all-NaN column does the same, for the same reason - there is no value to
+        summarise.
+        """
+        self.stats_name_label.clear()
+        for label in self.stats_value_labels.values():
+            label.clear()
+        self.stats_name_label.setToolTip("")
+        if (
+            column is None
+            or self.series is None
+            or not 0 <= column < self.preview_model.columnCount()
+        ):
+            self.stats_group.setVisible(False)
+            return
+        self.stats_name_label.setText(self.preview_model.base_headers[column])
+        self.stats_name_label.setToolTip(
+            self.preview_model.headerData(column, Qt.Orientation.Horizontal) or ""
+        )
+        statistics = numeric_statistics(self._column_values(column))
+        for key, _caption in self._STAT_ROWS:
+            value = getattr(statistics, key) if column > 0 else None
+            self.stats_value_labels[key].setText(
+                "-" if value is None else f"{value:.2f}"
+            )
+        self.stats_group.setVisible(True)
+
+    def _column_values(self, column: int):
+        """Samples of a preview column; ``None`` for the time axis or no record."""
+        if self.series is None or column == 0:
+            return None
+        fields = self.preview_model.field_names
+        if not 0 <= column - 1 < len(fields):
+            return None
+        return getattr(self.series, fields[column - 1], None)
+
+    def _clear_statistics(self) -> None:
+        """Forget the selected column and hide the panel (no record on show)."""
+        self._stats_column = None
+        self._show_column_statistics(None)
 
     # -- column widths ------------------------------------------------------
     def _apply_column_widths(self) -> None:
@@ -1301,7 +1466,9 @@ class ImportView(QWidget):
         preview menu's *Restore ... deleted row(s)* the way back. The rows are found
         in the record on screen and turned into positions in the parsed file
         (:attr:`_row_positions`), so one press deletes them all and the CSV on disk
-        is never touched.
+        is never touched. The button is greyed out when there is nothing to drop
+        (:func:`remove_negatives_refusal`), so the guards below are what a disabled
+        button cannot deliver.
         """
         reason = self._interpolated_view_reason()
         if reason:
@@ -1322,6 +1489,53 @@ class ImportView(QWidget):
         if len(self._excluded_rows) + int(rows.size) >= len(self._frame):
             self._show_status(
                 "Every row holds a negative value - at least one sample must "
+                "remain, so nothing was deleted.",
+                _STATUS_ERROR,
+            )
+            return
+        for row in rows:
+            self._excluded_rows.add(int(self._row_positions[row]))
+        self.preview.clearSelection()
+        self._apply_mapping()
+
+    def _on_remove_above_clicked(self) -> None:
+        """*Remove above*: delete every row at or above a chosen value.
+
+        The rule below zero is fixed; the one *Remove above* applies is the user's,
+        so a dialog asks which bound quantity to read and which value to compare with
+        (:class:`RemoveAboveDialog`), and says how many rows the answer would drop
+        before it accepts - it refuses a value no sample reaches and a value every
+        sample reaches, so *OK* always describes a deletion.
+
+        The deletion itself is the one *Remove Negatives* makes: the rows are found
+        in the record on screen and turned into positions in the parsed file
+        (:attr:`_row_positions`), so the CSV on disk is never touched and the preview
+        menu's *Restore ... deleted row(s)* is the way back. The button is greyed out
+        while an interpolated record is on screen or nothing can be compared with a
+        value (:func:`remove_above_refusal`), so the guards below are what a disabled
+        button cannot deliver.
+        """
+        reason = self._interpolated_view_reason() or remove_above_refusal(self.series)
+        if reason:
+            self._show_status(reason, _STATUS_WARNING)
+            return
+        series = self.series
+        if series is None or self._frame is None:
+            self._show_status(
+                "Load a metocean file before removing its rows.", _STATUS_ERROR
+            )
+            return
+        dialog = RemoveAboveDialog(series, self)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        choice = dialog.choice() if accepted else None
+        dialog.deleteLater()
+        if choice is None:  # an accepted dialog always describes a deletion
+            return
+        field_name, threshold = choice
+        rows = np.flatnonzero(series.threshold_mask(field_name, threshold))
+        if len(self._excluded_rows) + int(rows.size) >= len(self._frame):
+            self._show_status(
+                "Every row left would be deleted - at least one sample must "
                 "remain, so nothing was deleted.",
                 _STATUS_ERROR,
             )

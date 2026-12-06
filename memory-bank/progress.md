@@ -27,8 +27,12 @@
   `check_case_study_ch6.py` / `_ch7.py`, `check_downtime_against_record.py`, `merge_noaa_hindcast.py`.
 - **GUI** (`gui/app/views/`) - five tabs, all live:
   - **Import**: the CSV layout step, live per-variable dropdowns, a full-length preview, row deletion,
-    and an **Edit** frame beside the mapping (*Fill gaps* / *Undo*, *Resample to 1 h* / *Use original
-    record*, *Remove Negatives*) whose buttons grey out with their reason (`gap_fill_refusal`); its
+    **column statistics beside the preview** (a click on a cell or heading prints the column's name +
+    unit, max, min, average and population std; `NaN` ignored; `Timestamp` shows no numbers), and an
+    **Edit** frame beside the mapping (*Fill gaps* / *Undo*, *Resample to 1 h* / *Use original
+    record*, *Remove Negatives*, *Remove above* - a dialog asks which quantity and which value, then
+    drops every row at or above it) whose buttons grey out with their reason (`gap_fill_refusal`,
+    `remove_negatives_refusal`, `remove_above_refusal`); its
     file verbs live in the **Metocean data** menu (`recordShown` brings tab 1 forward).
   - **Exceedance**: range table (bounds under one caption, a month per column, a bold `Year` behind a
     rule, an editable step), CSV export, curves (a check box each, Linear / Logarithmic y), the tint.
@@ -82,7 +86,7 @@
   *onedir* bundle per platform (`make_release.py`: CMake + Ninja -> PyInstaller -> the bundle's own
   `--selftest` gate -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on
   windows / ubuntu-22.04 / macos-15-intel; `--version` / `--selftest` need no Qt.
-- **Tests** (`tests/`) - **485 passed, 0 skipped** (~12 s): the models and their refusals, both
+- **Tests** (`tests/`) - **514 passed, 0 skipped** (~12 s): the models and their refusals, both
   analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, §6.4.3's coupled pair and
   §6.4.4 type 1's group counted by hand, determinism), the daily grids, the project document, the
   remembered state, the bridge against the real DLL, the gap filler, tables / exports / charts / tabs.
@@ -107,7 +111,7 @@
   with a record and a plan) and brings tab 5 forward. The tab carries none of those controls.
 - **The linked model is the only core** and the five tabs all work; the old `run_simulation` core and
   the Results tab were deleted.
-- `python -m pytest tests -q` -> **501 passed, 0 skipped** (~12 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **514 passed, 0 skipped** (~12 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt` (`windows-x64`
@@ -127,7 +131,8 @@
 - **The NOAA hindcast carries NDBC's 99.0 sentinels as measurements**: 2 250 samples hold Hs = Tp =
   99.0, so percentiles above P99 read 99.0; the hourly export's spline also invents **1 520 rows below
   zero** (a not-a-knot cubic overshoots a sharp peak) - *Remove Negatives* drops them, and the 353
-  gaps they leave need *Fill gaps*.
+  gaps they leave need *Fill gaps*. *Remove above* (Hs, 99 m) is the one press that drops the sentinels
+  themselves, which is what the P99+ percentiles of that record are reading.
 - **The chains are first order, and the thesis's were not**: its order test (appendix C.3.1) kept
   order 6, so a curve here is lower than the thesis's where the window is rare (A: 78 / 324 / 352 h at
   P50 / P90 / P95). Teaching `estimate_markov` and `model.cpp` a higher order is the open item.

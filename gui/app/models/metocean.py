@@ -114,6 +114,49 @@ class ValidationIssue:
     message: str
 
 
+@dataclass(frozen=True)
+class ColumnStatistics:
+    """The range of one numeric column: what the import tab prints beside it.
+
+    ``count`` is the number of finite samples the four numbers were read from;
+    the others are ``None`` when the column has no finite value at all (an empty
+    record, or a column of missing measurements).
+    """
+
+    count: int
+    maximum: Optional[float] = None
+    minimum: Optional[float] = None
+    mean: Optional[float] = None
+    std: Optional[float] = None
+
+
+def numeric_statistics(values) -> ColumnStatistics:
+    """Maximum, minimum, mean and standard deviation of ``values``.
+
+    Non-finite samples (NaN) are missing measurements, not values, so they are
+    left out of every number - exactly as the analyses treat them. A ``None``
+    array, an empty one or a column of nothing but NaN gives :class:`ColumnStatistics`
+    with ``count == 0`` and all four numbers ``None``.
+
+    The standard deviation is the **population** one (``numpy``'s default,
+    ``ddof=0``): the record on screen is the whole population being described,
+    not a sample drawn from a larger one.
+    """
+    if values is None:
+        return ColumnStatistics(count=0)
+    data = np.asarray(values, dtype=float)
+    data = data[np.isfinite(data)]
+    if data.size == 0:
+        return ColumnStatistics(count=0)
+    return ColumnStatistics(
+        count=int(data.size),
+        maximum=float(data.max()),
+        minimum=float(data.min()),
+        mean=float(data.mean()),
+        std=float(data.std()),
+    )
+
+
 @dataclass
 class MetoceanSeries:
     """A metocean hindcast series, one sample per timestamp.
@@ -239,6 +282,24 @@ class MetoceanSeries:
             if values is not None:
                 mask |= np.asarray(values, dtype=float) < 0
         return mask
+
+    def threshold_mask(self, field_name: str, threshold: float) -> np.ndarray:
+        """Boolean mask of the samples whose ``field_name`` is at or above a value.
+
+        The rule behind the import tab's *Remove above*: a sample sitting exactly on
+        the value typed counts as above it, because that value is the limit the user
+        named rather than a measurement to keep. A ``NaN`` - a missing measurement -
+        is never at or above a value, and a quantity the file does not carry flags
+        nothing, exactly as in :meth:`negative_mask`.
+
+        Raises ``ValueError`` for a field that is not one of the bound quantities
+        (:data:`VALUE_FIELDS`): the timestamp holds a date, not a value to compare.
+        """
+        value_field_spec(field_name)  # a quantity, never the time axis
+        values = getattr(self, field_name, None)
+        if values is None:
+            return np.zeros(len(self), dtype=bool)
+        return np.asarray(values, dtype=float) >= float(threshold)
 
     def to_frame(self) -> pd.DataFrame:
         """The samples as a DataFrame with the canonical :data:`EXPORT_LABELS`.
@@ -1524,4 +1585,131 @@ def fill_gaps(series: MetoceanSeries) -> tuple[MetoceanSeries, str]:
         ),
         _gap_report(small, borrowed_gaps, ramped_gaps, interval),
     )
+
+
+# -- the rows below zero, dropped in memory -----------------------------------
+#
+# A negative height, period or speed is not a measurement: the NOAA hindcast
+# carries a handful of negative waves, and the hourly grid's spline overshoots a
+# storm peak into values below zero. Dropping those rows is a deletion like any
+# other one in the preview (in memory only, the file on disk is not touched), so it
+# goes through the same gate as *Fill gaps*: ``MetoceanSeries.negative_mask`` says
+# which rows, and the refusal below says whether there is anything to drop at all -
+# a record with nothing below zero has nothing to clean, so the button waits.
+
+
+def remove_negatives_refusal(series: Optional[MetoceanSeries]) -> str:
+    """Why *Remove Negatives* cannot act on ``series``, or ``""`` when it can.
+
+    The condition the import tab greys the button out on, said as one sentence so
+    the tab prints the reason instead of guessing it: no record loaded, or not one
+    value below zero in any bound quantity (:meth:`MetoceanSeries.negative_mask` is
+    the rule - a quantity the file does not carry and a ``NaN`` cannot flag
+    anything). A record whose **every** row is negative is not refused here:
+    emptying the record is the press's own answer, since one sample has to remain.
+    """
+    if series is None:
+        return "Load a metocean file before cleaning it."
+    if not series.negative_mask().any():
+        return (
+            "This record holds no value below zero in Hs, Tp, wind speed or "
+            "current, so there is nothing to remove."
+        )
+    return ""
+
+
+# -- the rows above a value, dropped in memory --------------------------------
+#
+# A hindcast writes a sentinel where it has no measurement - a 99 m wave, a 999 m/s
+# wind - and a study is often about the sea states below a limit. Which rows those
+# are depends on the quantity *and* on the value, so the import tab asks for both in
+# a dialog; this section holds what the tab and the dialog need besides the mask
+# itself (``MetoceanSeries.threshold_mask``): which quantities can be compared at
+# all, and what a choice means - no row above the value is nothing to delete, every
+# row above it would leave no record at all.
+
+#: The quantities a value can be compared with, in display order, with the words a
+#: one-line message gives each of them and its unit. ``FIELD_LABELS`` spells the form
+#: label ("Hs - wave height (m)"); a sentence needs the short name and the unit apart
+#: from it ("no sample holds Hs at or above 99 m").
+VALUE_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("hs", "Hs", "m"),
+    ("tp", "Tp", "s"),
+    ("wind_speed", "wind speed", "m/s"),
+    ("current_speed", "current speed", "m/s"),
+)
+
+#: :data:`VALUE_FIELDS` by field name: ``(words, unit)``.
+_VALUE_FIELDS = {name: (words, unit) for name, words, unit in VALUE_FIELDS}
+
+
+def value_field_spec(field_name: str) -> tuple[str, str]:
+    """``(words, unit)`` of a quantity a value can be compared with.
+
+    Raises ``ValueError`` for a field without one - the timestamp above all, whose
+    column holds a date - exactly as ``analysis.exceedance.field_spec`` does for its
+    own table of quantities.
+    """
+    try:
+        return _VALUE_FIELDS[field_name]
+    except KeyError:
+        offered = ", ".join(_VALUE_FIELDS)
+        raise ValueError(
+            f"No value can be compared with '{field_name}' (available: {offered})."
+        ) from None
+
+
+def available_value_fields(series: Optional[MetoceanSeries]) -> list[str]:
+    """Quantities ``series`` carries that a value can be compared with, in tab order.
+
+    A quantity the file does not carry is left out: there is no column to read a
+    value from, so it cannot be compared with one.
+    """
+    if series is None:
+        return []
+    return [
+        name
+        for name, _words, _unit in VALUE_FIELDS
+        if getattr(series, name) is not None
+    ]
+
+
+def remove_above_refusal(
+    series: Optional[MetoceanSeries],
+    field_name: Optional[str] = None,
+    threshold: Optional[float] = None,
+) -> str:
+    """Why *Remove above* cannot act, or ``""`` when it can.
+
+    Two gates in one function, so the tab reads every reason from one place - the
+    shape :func:`remove_negatives_refusal` has. Without a choice it is the gate on the
+    button: no record loaded, or not one quantity to compare with a value. With
+    ``field_name`` and ``threshold`` it is the gate on the choice itself, which is
+    what the dialog asks before it accepts: no sample at or above the value is nothing
+    to delete, and **every** sample at or above it would leave no record at all, since
+    one sample has to remain.
+    """
+    if series is None:
+        return "Load a metocean file before removing its rows."
+    if not available_value_fields(series):
+        return (
+            "This record holds no Hs, Tp, wind speed or current, so no value can be "
+            "compared with a threshold."
+        )
+    if field_name is None or threshold is None:
+        return ""
+    words, unit = value_field_spec(field_name)
+    value = f"{float(threshold):g} {unit}"
+    count = int(series.threshold_mask(field_name, threshold).sum())
+    if count == 0:
+        return (
+            f"No sample holds {words} at or above {value}, so there is nothing to "
+            "remove."
+        )
+    if count >= len(series):
+        return (
+            f"Every sample holds {words} at or above {value} - at least one sample "
+            "must remain."
+        )
+    return ""
 
