@@ -2,69 +2,68 @@
 
 ## Current Work Focus
 
-**A Help menu after Settings: the application about itself.** `&Help` closes the bar
-(`&File`, `&Meteocean data`, `&Activities`, `&Simulation`, `&Settings`, `&Help`):
-*About* (`views/about_dialog.py` - name, `__version__`, `Author: Akira Corp.`, icon, the purpose in
-six paragraphs),
-*Licence* (`views/licence_dialog.py` - the shipped `LICENSE`, read-only, with a message when
-the file is missing), *GitHub repository* and *Check for updates* (the latest release page)
-through `_open_url` -> `QDesktopServices`.
-**421 tests green** (`python -m pytest tests -q`, ~6 s; the process sometimes exits
-0xC0000005 *after* "421 passed" - pre-existing Qt/core teardown).
+**A glyph on every item of the menu bar.** `views/icons.py` now holds sixteen named drawings
+(`MENU_ICONS`, `menu_icon(name)`) beside the six toolbar ones; `MainWindow._apply_menu_icons()`
+pairs its sixteen actions with them and `changeEvent()` repaints them when the palette changes.
+**439 tests green** (`python -m pytest tests -q`, ~9 s; the process sometimes exits
+0xC0000005 *after* "439 passed" - pre-existing Qt/core teardown).
 
-## Last Session - the Help menu
+## Last Session - the menu bar's glyphs
 
-- *(follow-up, user request)* **About** carries a third identity line, `Author: Akira Corp.`
-  (`about_dialog.AUTHOR`, under the name and `Version 0.1.0`); **Licence** no longer shows
-  "Shown from <path>" - the path line is kept but hidden unless the file is missing, where its
-  "Searched for LICENSE ..." hint is the useful part (`path_label.setVisible(not licence_text)`).
-- `resources.py`: `REPOSITORY_URL`, `LATEST_RELEASE_URL`, `LICENCE_FILE` and `licence_path()`
-  -> `_licence_candidates()` (`MARINE_LICENSE_FILE`, `_MEIPASS`, four ancestors of
-  `sys.executable`, three of `resources.py`, cwd); `None` when nothing is found.
-- `views/about_dialog.py` (new): `PURPOSE_PARAGRAPHS` (6) / `purpose_summary()`, `AboutDialog`
-  - icon + bold name + `Version 0.1.0` over a read-only frameless `QTextBrowser`, `Close`.
-- `views/licence_dialog.py` (new): `LicenceDialog` reads the file (UTF-8, `errors="replace"`),
-  monospace `QPlainTextEdit` with `NoWrap`, a path label shown only when the file is missing.
-- `views/main_window.py`: module-level `_open_url()` (the Qt static cannot be patched),
-  `&Help` after `&Settings`, `show_about` / `show_licence` (build -> `exec` -> `deleteLater`),
-  `open_repository` / `check_for_updates` -> `_open_link(url, what)` + status bar sentence.
-- Tests (411 -> 421): `test_gui_smoke.py` +6 (menu list and status tips, About text under
-  150 lines, Licence text equals the file, missing file, both dialogs over the window, the two
-  links and the refusal) and the three menu-list assertions now end with `&Help`;
-  `test_resources.py` +4 (checkout licence, `MARINE_LICENSE_FILE`, missing -> `None`, the URLs).
-- README: the workflow line and the *Tests* menu paragraph. `LICENSE` already travels beside
-  the bundle (`make_release.py`), so no packaging change was needed.
+- `views/icons.py`: `new-project` (sheet + plus), `open-project` (folder), `save-project`
+  (tray + arrow), `save-project-as` (sheet + arrow), `import` (arrow onto two rows), `layout`
+  (four rows, the first `HEAVY`), `save-metocean` (sheet + a **sideways** arrow), `open-sequence`
+  (arrow over two offset `BAR`s), `save-sequence` (bars over an arrow into a tray), `settings`
+  (two sliders with `KNOB_RADIUS` knobs), `run` (outlined play triangle), `heatmap` (baseline +
+  three rising bars), `about` (ring + `i`), `licence` (open book), `repository` (box + arrow
+  leaving), `updates` (arc from `UPDATE_START` by `UPDATE_SPAN` + a head on the tangent).
+- Colour: `menu_color()` (`Text`), `menu_background()` (`Window`), `menu_disabled_color()` /
+  `default_disabled_color()` -> `_disabled_color()` -> `readable()`, a pure lift to
+  `DISABLED_CONTRAST = 3.0` (`contrast_ratio()` / `_luminance()` are WCAG's own numbers;
+  `DARK_SURFACE` decides black-ward or white-ward). `_icon()` renders **Normal + Disabled**
+  pixmaps for both sizes and both DPRs, so the six toolbar glyphs get the treatment too.
+- `views/main_window.py`: the four File actions are attributes now (`new_action` ... `save_as_action`
+  - the icon table needs them), `_apply_menu_icons()` at the end of `_build_menus()`, and
+  `changeEvent()` on `ApplicationPaletteChange` / `PaletteChange` with the
+  `hasattr(self, "update_action")` guard and the `_menu_icon_colors` cache.
+- Tests (421 -> 439): `tests/test_icons.py` +15 (16 drawings, none blank, no two alike, a disabled
+  pixmap each with the same silhouette, nothing clipped at 16/20/24/32/48, strokes only in the tint,
+  `KeyError` for a wrong name, the 3:1 floor on light *and* dark, the smallest lift, `contrast_ratio`
+  against the WCAG anchors, the six toolbar glyphs, the DPR-2 pairs); `test_gui_smoke.py` +3 (glyph
+  per leaf and none per title, the four greyed items keep a picture, a palette change repaints all).
+- Legibility was checked on a throwaway contact sheet (16 px at 5x, light/dark, normal/disabled)
+  before wiring: `save-metocean` and `save-sequence` were redrawn from it, `about`'s dot and
+  `heatmap`'s bar feet fixed.
+- README: a paragraph after the workflow list and a sentence in *Tests*.
 
 ## Active Decisions
 
-- **The Help items are about the application, never the work**: nothing there reads a record,
-  a plan or a run, so all four stay enabled; *Check for updates* opens `/releases/latest`
-  instead of asking a server (the user compares it with *About*), and a link that cannot open
-  is a status-bar sentence, not a message box.
-- **The licence is the file, not a copy in the source**: `licence_path()` finds it at the
-  checkout root or beside the packaged bundle, and a build without it says so instead of
-  showing an empty box.
-- **The version shown is `app.__version__`** (`0.1.0`, what `--version` prints);
-  `resources.APP_VERSION = "1.0"` is the separate `.mopr` format stamp - left alone, still
-  drifted from it.
+- **One unique drawing per leaf action**, never a shared verb glyph; none on the six titles.
+- **The disabled colour is floored at 3:1**, overriding the palette's own grey when it is weaker
+  (Qt's `#bebebe` on `#efefef` is 1.75:1); a colour that already reads is returned untouched.
+- **Original `QPainter` code only** - no Octocat/Primer, Font Awesome, Material Symbols, Feather,
+  Lucide or Bootstrap Icons; nothing to attribute and `res/` untouched.
+- *(kept)* The Help items are about the application, never the work; the licence is the shipped
+  file, found by `licence_path()`; the version shown is `app.__version__` (`0.1.0`), while
+  `resources.APP_VERSION = "1.0"` is the `.mopr` format stamp and still drifts from it.
 - *(kept)* The heat map palette is session state applied on *OK* only, pushed to both views by
-  `MainWindow`, never written to a `.mopr`; the table on screen is never thrown away by an
-  input change; a menu item that did something brings its tab forward, a cancelled one does
-  not; the settings are the tab's state, not a saved document.
+  `MainWindow`, never written to a `.mopr`; a menu item that did something brings its tab forward,
+  a cancelled one does not.
 
 ## Blockers / Known Limits
 
-- **No arm64 macOS build** - the arm64 images refuse this repository (see `progress.md`);
-  the `.app` is also unsigned and un-notarised, so first start needs right-click ->
-  Open or `xattr -dr com.apple.quarantine`.
-- **Linux needs a Python with a shared libpython** - Debian's `/usr/bin/python3` fails
-  with *"Python shared library ('libpython3.13.so.1.0') was not found"*; `uv python install 3.12`
-  (or `pyenv --enable-shared`) is the workaround, documented in `packaging/README.md`.
-- **The macOS `.app` has never been launched** - CI only proves it built and that its
-  `--selftest` passed.
+- **macOS draws no menu-bar icons** - the platform's native menu bar has no action icons and Qt
+  does not paint them there, so the bar is text-only on macOS (no regression; nothing else changes).
+- **No arm64 macOS build** - the arm64 images refuse this repository (see `progress.md`); the
+  `.app` is unsigned and un-notarised, so first start needs right-click -> Open.
+- **Linux needs a Python with a shared libpython** - Debian's `/usr/bin/python3` fails with
+  *"Python shared library ('libpython3.13.so.1.0') was not found"*; `uv python install 3.12` is the
+  workaround, documented in `packaging/README.md`.
 
 ## Next Steps
 
-1. Launch the macOS `.app` on real hardware once one is available (the only unverified
-   platform behaviour).
-2. Module E type 2 (`roadmap.md` §2, figure 6.11) - unchanged, see `progress.md`.
+1. Look at the bar on real hardware once available - especially `import` vs `open-sequence` (both
+   an arrow over two lines) and `save-project` vs `save-sequence`, the two pairs that differ least.
+2. Launch the macOS `.app` on real hardware (the only unverified platform behaviour).
+3. Module E type 2 (`roadmap.md` §2, figure 6.11) - unchanged, see `progress.md`.
+

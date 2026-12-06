@@ -106,6 +106,14 @@ the version this copy runs, with a short account of what it does, **Help > Licen
 the `LICENSE` file the program ships with, and **Help > GitHub repository** /
 **Help > Check for updates** open the project page and its latest release in the browser.
 
+Every item of that bar carries a small picture and none of the six titles does, so an
+entry can be recognised by shape before its word is read. The sixteen glyphs are painted
+in code (`gui/app/views/icons.py`, on the same 32-unit grid as the Activities toolbar's)
+in the palette's own colours, which is why they follow a dark theme. A greyed-out entry
+is not left to Qt, which fades the normal picture to about 1.8:1 and leaves a smudge: it
+is drawn again at 3:1 contrast against the menu behind it, so a disabled *Run Simulation*
+is still a triangle. No icon set is bundled, credited or downloaded.
+
 ### One project file (`.mopr`)
 
 *File > Save project* writes the whole session to one `.mopr` file: the metocean record
@@ -682,7 +690,13 @@ linked / *Run* control of its own, and **Help** is always live: *About* names th
 version with a summary of at most 150 lines, *Licence* shows the `LICENSE` file character for
 character without naming the folder it came from (and says where it looked when the file is
 missing), and the two links open the addresses they name - or report where to go when no browser
-takes them.
+takes them. Every item of the bar carries its own glyph and no title carries one, the four
+items that start greyed out keep a disabled drawing of their own, and a palette change
+repaints all sixteen.
+`tests/test_icons.py` pins the drawings: sixteen of them, none blank, no two alike at
+16 px, each with a disabled pixmap of its own, nothing clipped at any size a menu or a 4K
+screen may ask for, and a disabled colour that keeps 3:1 contrast on a light menu and on a
+dark one.
 
 ## Notes / limitations
 

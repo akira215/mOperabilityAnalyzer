@@ -64,10 +64,9 @@ Layered, with the heavy computation isolated from the UI:
 - **One heat map palette, chosen in `&Settings`**: `views/heat.py` owns the frozen `HeatPalette`
   (`key`, `name`, `kind`, `stops`), `SEQUENTIAL_PALETTES` (7; Ocean keeps the original `#1f77b4`) and
   `DIVERGING_PALETTES` (6), plus `palette_colour()` / `heat_fraction()` / `heat_alpha()` /
-  `heat_colour(value, maximum, palette)`; the square-root alpha ramp (max 190) is palette-independent,
-  so a palette changes the hue only, and `set_heat_palette` repaints `BackgroundRole` (no reset).
-  `MainWindow.set_heatmap_palette` pushes the accepted palette to both views - *OK* only, session
-  state (a `.mopr` file does not carry it). Detail: `uiPatterns.md`.
+  `heat_colour(value, maximum, palette)`; a palette changes the hue only (the square-root alpha ramp,
+  max 190, is palette-independent) and `MainWindow.set_heatmap_palette` pushes the accepted one to both
+  views - *OK* only, session state, never a `.mopr`. Detail: `uiPatterns.md`.
 - **One CSV writer**: `save_series_csv` / `hstp_frame` / `exceedance_frame` / `downtime_frame` /
   `monthly_frame` go through `write_csv_frame` (UTF-8, no index, `OSError` -> `MetoceanFormatError`).
 - **One band convention for every table**: edges from 0 by the step to the first edge at or above the
@@ -120,8 +119,14 @@ Layered, with the heavy computation isolated from the UI:
 - **A session is one document, and only the window knows all three tabs**: `MainWindow.project()`
   gathers (`import_view.series`, `activity_view.sequence`, `downtime_view.run_state()`, `data_notes()`)
   and `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`); the
-  file carries no cache, only the frame with its map and notes, the sequence and the run - no
-  simulation on load, and a bad version is refused by name.
+  file carries no cache, and a bad version is refused by name.
+- **The toolbar and the menu bar draw their pictures in code**: `views/icons.py` is the only icon
+  source (no `QStyle.standardIcon`, no `QIcon.fromTheme`, no bundled set), one `QPainter` drawing per
+  glyph on a 32-unit grid rendered per `ICON_SIZES` at DPR 1 and 2 in **Normal and Disabled** - the
+  disabled colour is lifted to `DISABLED_CONTRAST = 3.0` because Qt's own fade of a 1.5 px stroke is a
+  smudge. Sixteen named menu glyphs (`MENU_ICONS`, `menu_icon(name)`) sit one per leaf action and none
+  on the titles; `MainWindow.changeEvent` rebuilds them all on a palette change, since colour on a
+  pixmap cannot follow a theme and PySide6 gives a `QIconEngine` no palette to read.
 - **Identity is installed once by the application**: `install_app_icon(app)` before the first window
   (name, icon, desktop file name, Windows AppUserModelID); `resource_dir()` finds `res/` and
   `ensure_windowed_platform()` drops a stale headless `QT_QPA_PLATFORM`.

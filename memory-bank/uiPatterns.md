@@ -91,3 +91,23 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   DPR 2, in `QPalette.ButtonText` - so an icon-only button is crisp on a 4K screen, follows a dark
   theme, and needs neither a shipped file nor a desktop icon theme. What the button no longer says, it
   keeps twice: `toolTip()` for the mouse and `setAccessibleName()` for the screen reader.
+- **Every leaf item of the menu bar carries a glyph; no title does**: `MENU_ICONS` holds sixteen named
+  drawings (`menu_icon(name)`), `MainWindow._apply_menu_icons()` holds the one table of
+  (action, name) pairs, and the bar therefore says twice what an item does. A title stays a word -
+  a picture beside it would only repeat it - and the icon column is all-or-none per menu, so no label
+  is ever shifted sideways. Glyphs differ by **silhouette**, not by detail: strokes only, ≤ ~7 per
+  glyph, nothing filled, everything inside the 4.0 - 28.0 band of the grid (a menu asks for 16 px,
+  where 2 px apart is 1 px of white and anything finer merges).
+- **The disabled state is painted, not faded**: Qt greys a Normal pixmap down to ~1.8:1, where a
+  1.5 px stroke is a smudge. `_icon()` therefore renders `QIcon.Mode.Disabled` pixmaps of its own from
+  `menu_disabled_color()` / `default_disabled_color()`, i.e. `QPalette.Disabled/Text` lifted by
+  `readable()` to `DISABLED_CONTRAST = 3.0` (WCAG) against `menu_background()` / `Button`. The colour
+  is *greyed by the palette, not by Qt*, so a greyed entry still looks greyed - only legibly.
+- **A palette change repaints the bar**: colour on a pixmap cannot follow a theme, and PySide6 gives a
+  `QIconEngine` no palette, so `MainWindow.changeEvent` catches `ApplicationPaletteChange` /
+  `PaletteChange` and rebuilds the sixteen icons - guarded by `hasattr(self, "update_action")` (the
+  event arrives before the bar exists) and by remembering the last `(menu, disabled)` pair, since Qt
+  sends the event generously and a rebuild is ~320 small pixmaps. Any new icon source must stay inside
+  this module: no `QStyle.standardIcon`, no `QIcon.fromTheme`, no bundled set (nothing to attribute,
+  `res/` stays the application's identity).
+

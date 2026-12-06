@@ -12,8 +12,8 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCharts import QValueAxis
-from PySide6.QtCore import QDate, QItemSelectionModel, QPoint, Qt
-from PySide6.QtGui import QContextMenuEvent, QFontMetrics
+from PySide6.QtCore import QDate, QEvent, QItemSelectionModel, QPoint, QSize, Qt
+from PySide6.QtGui import QColor, QContextMenuEvent, QFontMetrics, QIcon, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -4414,4 +4414,88 @@ def test_the_two_help_links_open_the_project_and_its_releases(qapp, monkeypatch)
         f"Could not open the latest release page - visit {LATEST_RELEASE_URL} "
         "in a browser."
     )
+    window.close()
+
+
+# -- the glyphs on the menu bar --------------------------------------------
+
+
+def _drawn(icon) -> object:
+    """The 16 px drawing an icon holds, which is what a menu shows."""
+    return icon.pixmap(QSize(16, 16)).toImage()
+
+
+def _leaf_items(window) -> list:
+    """Every action of the bar that is not a menu title, in the bar's order."""
+    return [
+        action
+        for title in window.menuBar().actions()
+        for action in title.menu().actions()
+    ]
+
+
+def test_every_menu_item_carries_a_glyph_and_no_title_does(qapp):
+    """The bar says what an item does twice: in a word and in a picture."""
+    window = MainWindow()
+    titles = window.menuBar().actions()
+    assert len(titles) == 6
+    pictures = []
+    for title in titles:
+        assert title.icon().isNull() is True, title.text()  # a title is a word
+        assert title.menu().actions()
+        for action in title.menu().actions():
+            assert action.icon().isNull() is False, action.text()
+            # Sixteen items, sixteen drawings: no two of them share a picture, so the
+            # shape of an entry says which entry it is.
+            drawn = _drawn(action.icon())
+            if any(drawn == other for other in pictures):
+                raise AssertionError(f"{action.text()} repeats another item's glyph")
+            pictures.append(drawn)
+    assert len(pictures) == 16
+    window.close()
+
+
+def test_a_greyed_out_item_keeps_its_picture(qapp):
+    """Four items start greyed out, and a greyed item is still a shape, not a smudge."""
+    window = MainWindow()
+    greyed = [action for action in _leaf_items(window) if action.isEnabled() is False]
+    assert [action.text() for action in greyed] == [
+        "Headers && data rows",
+        "Save Metocean data",
+        "Save Sequence",
+        "&Run Simulation",
+    ]
+    for action in greyed:
+        icon = action.icon()
+        assert icon.isNull() is False, action.text()
+        # The disabled drawing is the one the menu shows, and it is not the normal one
+        # faded: it was painted in a colour chosen to read at this stroke width.
+        disabled = icon.pixmap(QSize(16, 16), QIcon.Mode.Disabled).toImage()
+        assert disabled != _drawn(icon), action.text()
+        assert any(
+            disabled.pixelColor(x, y).alpha() > 0
+            for y in range(disabled.height())
+            for x in range(disabled.width())
+        ), action.text()
+    window.close()
+
+
+def test_the_bar_repaints_its_glyphs_when_the_palette_changes(qapp):
+    """A theme switch reaches the pictures too, and leaves nothing of the old one."""
+    window = MainWindow()
+    before = _drawn(window.about_action.icon())
+    palette = QApplication.instance().palette()
+    dark = QPalette(palette)
+    dark.setColor(QPalette.ColorRole.Window, QColor("#2b2b2b"))
+    dark.setColor(QPalette.ColorRole.Text, QColor("#ffffff"))
+    try:
+        QApplication.instance().setPalette(dark)
+        QApplication.sendEvent(window, QEvent(QEvent.Type.ApplicationPaletteChange))
+        assert _drawn(window.about_action.icon()) != before
+        # Every item is repainted, not only the one that was looked at.
+        assert all(action.icon().isNull() is False for action in _leaf_items(window))
+    finally:
+        QApplication.instance().setPalette(palette)
+        QApplication.sendEvent(window, QEvent(QEvent.Type.ApplicationPaletteChange))
+    assert _drawn(window.about_action.icon()) == before
     window.close()

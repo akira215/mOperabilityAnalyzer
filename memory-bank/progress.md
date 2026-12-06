@@ -65,9 +65,8 @@
     **A run outlives its inputs**: an amber strip above the table names what moved since it was
     computed (settings, record, plan - `analysis/staleness.py`) and carries its own *Run Simulation*.
 - **Heat map palettes** (`views/heat.py`, `views/heatmap_colors_dialog.py`) - **Settings > Heatmap...**
-  offers 7 **sequential** (Ocean keeps `#1f77b4`) and 6 **diverging** scales, each listed as the gradient
-  it draws (painted on `Base` with the same alpha ramp); *OK* recolours both tables and both legends
-  (backgrounds only - no reset, no recomputation), *Cancel* changes nothing; session state, not `.mopr`.
+  offers 7 **sequential** (Ocean keeps `#1f77b4`) and 6 **diverging** scales, listed as the gradient each
+  draws; *OK* recolours both tables and legends (backgrounds only), *Cancel* changes nothing; session state.
 - **One project file** (`models/project.py`, *File* menu in `main_window.py`) - `Project` writes and
   reads one `.mopr`: plain JSON with `PROJECT_VERSION = 1`, the app's name / version / timestamp, the
   metocean **canonical frame** as CSV text (plus column map and `data_notes`), the sequence's
@@ -77,19 +76,20 @@
 - **Application identity** (`resources.py`, `res/`, `tools/build_icons.py`) - one master PNG expanded
   into the PNG ladder, `.ico`, `.icns`, iconset and Linux `.desktop` by `install_app_icon()`;
   `ensure_windowed_platform()` so a leftover `QT_QPA_PLATFORM=offscreen` cannot hide the window.
-- **Help menu** (`views/about_dialog.py`, `views/licence_dialog.py`) - `&Help` closes the bar:
-  *About* (name, `__version__`, icon, the purpose in six paragraphs), *Licence* (the shipped
-  `LICENSE`, read from disk, a message when missing), *GitHub repository* / *Check for updates*
-  (latest release) via `_open_url` -> `QDesktopServices`, the status bar naming the address.
+- **Help menu** (`views/about_dialog.py`, `views/licence_dialog.py`) - `&Help` closes the bar: *About*
+  (name, `__version__`, icon, six purpose paragraphs), *Licence* (the shipped `LICENSE`, read from
+  disk), *GitHub repository* / *Check for updates* via `_open_url`, the status bar naming the address.
+- **Menu-bar glyphs** (`views/icons.py`) - sixteen hand-painted drawings, one per leaf item and none on
+  the titles (`MENU_ICONS`), repainted on a palette change, the disabled ones painted at 3:1 contrast.
 - **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) - one
   *onedir* bundle per platform (`marine_operability.spec`, `make_release.py`: CMake + Ninja fallback ->
   PyInstaller -> the bundle's own `--selftest` as a gate -> zip / tar.gz -> `SHA256SUMS.txt`), the two
   build scripts and a Linux `install.sh`; CI builds `windows-latest` / `ubuntu-22.04` / `macos-15-intel`
   (Intel-only) and publishes **v0.1.0** idempotently; `--version` / `--selftest` need no Qt.
-- **Tests** (`tests/`) - **421 passed, 0 skipped** (~6 s): the models and their refusals, both analyses,
+- **Tests** (`tests/`) - **439 passed, 0 skipped** (~9 s): the models and their refusals, both analyses,
   the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and **§6.4.4
   type 1's group** counted by hand, determinism), the daily grids, the project document, the bridge
-  against the real DLL, the spline and the gap filler, the tables / exports, the charts, every GUI tab.
+  against the real DLL, the gap filler, the tables / exports, the charts, every tab, the menu glyphs.
 - **Real data** (`testfiles/`): the 1979-2013 P9 3-hourly record (102 144 samples), the reference
   `Monthly_*` / `Roses_*` / `Scatter_*.xlsx`, and the NOAA hindcast (183 444 rows, 148 gaps).
 
@@ -112,7 +112,7 @@
   runs-a-day dialog (`views/sweep_dialog.py`) is gone.
 - **The linked model is the only core** and the five tabs all work: import, exceedance, Hs / Tp,
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
-- `python -m pytest tests -q` -> **421 passed, 0 skipped** (~6 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **439 passed, 0 skipped** (~9 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt` (`windows-x64`

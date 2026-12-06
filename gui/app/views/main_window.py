@@ -33,13 +33,19 @@ for), *Licence* (the ``LICENSE`` file it ships with, read from disk), and the tw
 links out - *GitHub repository* and *Check for updates*, which opens the latest
 release page. Nothing in **Help** touches the record, the plan or the run, so all
 four items are available from the first second.
+
+Every one of the sixteen items carries a picture and none of the six titles does
+(:mod:`app.views.icons` draws them): the bar can then be read by shape, the way the
+Activities toolbar is, and a greyed-out entry is still a shape rather than a smudge
+because the disabled pixmaps are painted at their own contrast. The colours come from
+the palette, so :meth:`MainWindow.changeEvent` repaints them when the theme changes.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtCore import QEvent, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -63,6 +69,7 @@ from .exceedance_view import ExceedanceView
 from .heat import DEFAULT_PALETTE, HeatPalette
 from .heatmap_colors_dialog import HeatmapColorsDialog
 from .hstp_view import HsTpView
+from .icons import menu_color, menu_disabled_color, menu_icon
 from .import_view import ImportView
 from .licence_dialog import LicenceDialog
 
@@ -136,6 +143,9 @@ class MainWindow(QMainWindow):
 
         # The session's own file (roadmap §5): the File menu writes and reads it.
         self.project_path: Path | None = None
+        # The colours the bar's glyphs were last painted in, so a palette event that
+        # changes nothing does not redraw sixteen icons (see _apply_menu_icons).
+        self._menu_icon_colors: tuple[QColor, QColor] | None = None
         self._build_menus()
         self._refresh_title()
 
@@ -324,18 +334,22 @@ class MainWindow(QMainWindow):
         Activities menu (one plan), the Simulation menu (one run), the Settings
         menu (one window-wide palette) and the Help menu (the application itself)."""
         file_menu = self.menuBar().addMenu("&File")
-        new_action = file_menu.addAction("&New project", self.new_project)
-        new_action.setShortcut(QKeySequence.StandardKey.New)
-        new_action.setStatusTip("Start over: no record, no plan, no run.")
-        open_action = file_menu.addAction("&Open project...", self.open_project)
-        open_action.setShortcut(QKeySequence.StandardKey.Open)
-        open_action.setStatusTip(f"Read a {FILE_SUFFIX} project file.")
-        save_action = file_menu.addAction("&Save project", self.save_project)
-        save_action.setShortcut(QKeySequence.StandardKey.Save)
-        save_action.setStatusTip(f"Write the session to its {FILE_SUFFIX} file.")
-        save_as_action = file_menu.addAction("Save project &as...", self.save_project_as)
-        save_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
-        save_as_action.setStatusTip(f"Write the session to a new {FILE_SUFFIX} file.")
+        self.new_action = file_menu.addAction("&New project", self.new_project)
+        self.new_action.setShortcut(QKeySequence.StandardKey.New)
+        self.new_action.setStatusTip("Start over: no record, no plan, no run.")
+        self.open_action = file_menu.addAction("&Open project...", self.open_project)
+        self.open_action.setShortcut(QKeySequence.StandardKey.Open)
+        self.open_action.setStatusTip(f"Read a {FILE_SUFFIX} project file.")
+        self.save_action = file_menu.addAction("&Save project", self.save_project)
+        self.save_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_action.setStatusTip(f"Write the session to its {FILE_SUFFIX} file.")
+        self.save_as_action = file_menu.addAction(
+            "Save project &as...", self.save_project_as
+        )
+        self.save_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.save_as_action.setStatusTip(
+            f"Write the session to a new {FILE_SUFFIX} file."
+        )
 
         # The metocean file's own verbs live in the menu bar: the tab says what was
         # read (and edits it), the menu says what is done with the file. Both of the
@@ -437,6 +451,67 @@ class MainWindow(QMainWindow):
         self.update_action.setStatusTip(
             f"Open the latest release page ({LATEST_RELEASE_URL}) in the browser."
         )
+
+        # One picture per leaf item and none on the six titles: the bar then says the
+        # same thing twice, in a word and in a shape, and never shifts a label sideways
+        # to make room for an icon column (see _apply_menu_icons).
+        self._apply_menu_icons()
+
+    # -- the glyphs on the bar ----------------------------------------------
+
+    def _apply_menu_icons(self) -> None:
+        """Give every leaf item of the bar its glyph, painted in the palette's colours.
+
+        Called once when the bar is built - the colours can only be read from a palette,
+        and the window is the first object that has one - and again whenever the palette
+        changes, because a pixmap cannot recolour itself: PySide6 hands a
+        ``QIconEngine`` no palette to paint with, so a rebuilt ``QIcon`` is the only way
+        an item's picture follows the theme its text already follows.
+
+        A palette event that leaves both colours where they were costs one comparison
+        rather than sixteen icons, which matters: Qt sends the event generously, and
+        sixteen icons are three hundred small pixmaps.
+        """
+        if not hasattr(self, "update_action"):
+            return  # a palette arrives before the menu bar is built
+        colors = (menu_color(), menu_disabled_color())
+        if colors == self._menu_icon_colors:
+            return
+        self._menu_icon_colors = colors
+        for action, glyph in (
+            (self.new_action, "new-project"),
+            (self.open_action, "open-project"),
+            (self.save_action, "save-project"),
+            (self.save_as_action, "save-project-as"),
+            (self.import_action, "import"),
+            (self.headers_action, "layout"),
+            (self.save_data_action, "save-metocean"),
+            (self.open_sequence_action, "open-sequence"),
+            (self.save_sequence_action, "save-sequence"),
+            (self.simulation_settings_action, "settings"),
+            (self.run_simulation_action, "run"),
+            (self.heatmap_action, "heatmap"),
+            (self.about_action, "about"),
+            (self.licence_action, "licence"),
+            (self.repository_action, "repository"),
+            (self.update_action, "updates"),
+        ):
+            action.setIcon(menu_icon(glyph))
+
+    def changeEvent(self, event) -> None:
+        """Repaint the bar's glyphs when the palette under them changes.
+
+        ``QPalette`` reaches a widget as an event, and the bar's pictures are colour on a
+        pixmap, so the only moment they can be brought up to date is here. Both palette
+        events are asked for: the application-wide one is what a theme switch sends, and
+        a palette set on the window alone arrives as the other.
+        """
+        super().changeEvent(event)
+        if event.type() in (
+            QEvent.Type.ApplicationPaletteChange,
+            QEvent.Type.PaletteChange,
+        ):
+            self._apply_menu_icons()
 
     def project(self) -> Project:
         """The whole session as one document: the record, the plan and the run.
