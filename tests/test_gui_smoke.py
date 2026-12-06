@@ -4077,6 +4077,12 @@ def test_a_restored_run_is_older_than_what_moves_after_it(qapp):
     assert view.stale_changes() == []
     assert view._stale_banner.isHidden() is True
 
+    # A file written before the monthly analysis was kept carries no monthly block:
+    # the frame beside the table stays empty, and its buttons grey with it.
+    assert view.has_monthly is False
+    assert view.monthly_export_button.isEnabled() is False
+    assert view.monthly_heat_check.isEnabled() is False
+
     # The inputs the file came back with are its reference point: a plan edited
     # over a restored table is named above it, like any other run.
     view.set_inputs(view.series, TaskSequence([first]))
@@ -4089,6 +4095,301 @@ def test_a_restored_run_is_older_than_what_moves_after_it(qapp):
     assert view.stale_changes() == []
     assert view._stale_banner.isHidden() is True
     window.close()
+
+
+def test_a_restored_run_brings_its_monthly_numbers(qapp, tmp_path, monkeypatch):
+    """A project file carries the monthly analysis too: reopening fills the frame.
+
+    No core library and no simulation: the numbers are the file's own, at the one
+    percentile it kept, and the scope picker is a lookup over them.
+    """
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    points = 4
+
+    def stored_scope(index: int) -> dict:
+        """One scope: a hundred per scope, so the columns say which one it is."""
+        rows = [
+            [
+                float(100 * (index + 1) + month * points + column)
+                for column in range(points)
+            ]
+            for month in range(12)
+        ]
+        rows[0][1] = None  # a point no simulated year answered
+        return {header: [list(row) for row in rows] for header in MONTHLY_HEADERS[1:]}
+
+    scopes = [stored_scope(index) for index in range(view.op_combo.count())]
+    assert len(scopes) >= 3
+    assert view.set_run(
+        {
+            "start": {"month": 1, "day": 1, "hour": 0},
+            "years": 25,
+            "step_minutes": 60,
+            "linked": True,
+            "curve": 0,
+            "points_per_month": points,
+            "hours": [0],
+            "runs": 365,
+            "n_ops": 2,
+            "steps": 100,
+            "censored": 0,
+            "curves": [
+                {
+                    "downtime": [0.0, 1.0],
+                    "probability": [0.0, 1.0],
+                    "lower": [0.0, 1.0],
+                    "upper": [0.0, 1.0],
+                    "n": 365,
+                }
+            ],
+            "monthly": {"level": 90.0, "scope": 1, "scopes": scopes},
+        }
+    ) is True
+
+    # The frame shows the numbers the file kept, at the scope and the percentile
+    # it kept them at - the table above it is the file's too.
+    assert view.has_run is True
+    assert view.has_monthly is True
+    assert view.monthly_level() == 90.0
+    assert view.op_combo.currentIndex() == 1
+    assert view.monthly_table.rowCount() == 12 * points
+    assert view.monthly_table.item(0, 0).text() == "1 January"
+    assert view.monthly_table.item(0, 1).text() == "200.00"
+    assert view.monthly_table.item(1, 1).text() == ""  # the point left null
+    assert view.monthly_table.item(2, 1).text() == "202.00"
+    # Its export and its three ramps follow those numbers, without a run behind
+    # them; another percentile is what needs the years, and this file kept no
+    # curves for the graph either.
+    assert view.monthly_export_button.isEnabled() is True
+    assert view.monthly_heat_check.isEnabled() is True
+    assert set(view._monthly_grid) == set(MONTHLY_HEADERS[1:])
+    assert view.daily_button.isEnabled() is False
+    assert view.percentile_combo.isEnabled() is False
+    assert "The monthly analysis needs the simulated years" not in (
+        view.log.toPlainText()
+    )
+
+    # The scope picker is a lookup, never a simulation.
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a stored monthly analysis is read, not simulated")
+
+    monkeypatch.setattr(view, "run_simulation", refuse)
+    monkeypatch.setattr(view, "_sweep", refuse)
+    last = view.op_combo.count() - 1
+    view.op_combo.setCurrentIndex(last)
+    assert view.monthly_table.item(2, 1).text() == f"{100 * (last + 1) + 2}.00"
+
+    # Another percentile is not in the file: the frame goes blank rather than
+    # relabelling the one percentile it kept, and comes back with the right one.
+    view.percentile_combo.setCurrentIndex(list(daily.DAILY_PERCENTILES).index(50.0))
+    assert view._monthly_grid is None
+    assert view.monthly_table.item(2, 1).text() == ""
+    # A frame with nothing in it has nothing to export or shade, and greys both.
+    assert view.monthly_export_button.isEnabled() is False
+    assert view.monthly_heat_check.isEnabled() is False
+    view.percentile_combo.setCurrentIndex(list(daily.DAILY_PERCENTILES).index(90.0))
+    assert view.monthly_table.item(2, 1).text() == f"{100 * (last + 1) + 2}.00"
+    assert view.monthly_export_button.isEnabled() is True
+
+    # The export writes the stored numbers, digit for digit.
+    target = tmp_path / "monthly_restored.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), "CSV files (*.csv)"),
+    )
+    assert view._export_monthly() == target
+    frame = pd.read_csv(target)
+    assert list(frame.columns) == list(MONTHLY_HEADERS)
+    assert len(frame) == 12 * points
+    assert frame[MONTHLY_HEADERS[1]].iloc[2] == 100 * (last + 1) + 2
+    assert pd.isna(frame[MONTHLY_HEADERS[1]].iloc[1])
+    window.close()
+
+
+def test_a_restored_run_opens_its_daily_graph(qapp, monkeypatch):
+    """A project file carries the graph's six curves: *Show graph* opens on reopening.
+
+    No core library and no simulation: the curves are the file's own, the way its
+    monthly numbers are, and both combos stay lookups into them.
+    """
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    points = 4
+    levels = [float(level) for level in daily.DAILY_PERCENTILES]
+
+    def value(metric_index: int, scope: int, level: float, day: int) -> float:
+        """One number of the block: it names its scope, its metric and its level."""
+        return 1.0 + 0.3 * metric_index + scope + level / 10.0 + day / 100.0
+
+    def stored_curves(metric: str, metric_index: int, scope: int) -> dict:
+        rows = [
+            [value(metric_index, scope, level, day) for level in levels]
+            for day in range(12 * points)
+        ]
+        rows[0][1] = None  # the median of the first point: no year answered it
+        return {
+            "metric": metric,
+            "label": view.op_combo.itemText(scope),
+            "levels": list(levels),
+            "points_per_month": points,
+            "source": "the 25 simulated year(s) of the 00:00 run of every day",
+            "values": rows,
+        }
+
+    block = [
+        {
+            metric: stored_curves(metric, index, scope)
+            for index, metric in enumerate(daily.METRICS)
+        }
+        for scope in range(view.op_combo.count())
+    ]
+    assert len(block) >= 3
+    assert view.set_run(
+        {
+            "start": {"month": 1, "day": 1, "hour": 0},
+            "years": 25,
+            "step_minutes": 60,
+            "linked": True,
+            "curve": 0,
+            "points_per_month": points,
+            "hours": [0],
+            "runs": 365,
+            "n_ops": 2,
+            "steps": 100,
+            "censored": 0,
+            "curves": [
+                {
+                    "downtime": [0.0, 1.0],
+                    "probability": [0.0, 1.0],
+                    "lower": [0.0, 1.0],
+                    "upper": [0.0, 1.0],
+                    "n": 365,
+                }
+            ],
+            "daily": block,
+        }
+    ) is True
+
+    # Nothing has been run, and the graph is live: the file kept its curves. It
+    # does not need the monthly frame either - this file kept no monthly numbers.
+    assert view.has_run is True
+    assert view.has_monthly is False
+    assert view.has_daily is True
+    assert view.daily_button.isEnabled() is True
+    assert view.percentile_combo.isEnabled() is False
+    curves = view.daily_curves(daily.DOWNTIME_METRIC, 1)
+    assert curves.label == view.op_combo.itemText(1)
+    assert curves.points_per_month == points
+    assert curves.points == daily.points_of_year(points)
+    assert curves.source == "the 25 simulated year(s) of the 00:00 run of every day"
+    assert "The daily graph comes back the same way" in view.log.toPlainText()
+
+    # The window draws the file's numbers, and reading them simulates nothing.
+    sweeps: list = []
+    monkeypatch.setattr(view, "_sweep", lambda *_args: sweeps.append(1))
+    dialog = view._show_daily_chart()
+    try:
+        assert dialog.isVisible() is True
+        assert [
+            dialog.scope_combo.itemText(index)
+            for index in range(dialog.scope_combo.count())
+        ] == view.daily_scopes()
+        median = dialog.curve_series["P50"]
+        # Every point but the one left null, straight from the block. The window
+        # opens on the whole project, which is scope 0 of the block.
+        assert median.count() == len(curves.points) - 1
+        project = view.daily_curves(daily.DOWNTIME_METRIC, 0)
+        np.testing.assert_allclose(
+            [point.y() for point in median.points()], project.drawn(50.0)[1]
+        )
+        # Another scope is another entry of the same block: same window, redrawn.
+        dialog.scope_combo.setCurrentIndex(2)
+        task = view.daily_curves(daily.DOWNTIME_METRIC, 2)
+        np.testing.assert_allclose(
+            [point.y() for point in median.points()], task.drawn(50.0)[1]
+        )
+        assert task.drawn(50.0)[1][0] > project.drawn(50.0)[1][0]
+        # And another metric is the same scope's other entry.
+        dialog.metric_combo.setCurrentIndex(len(daily.METRICS) - 1)
+        assert dialog.axis_y.titleText() == daily.WORKABILITY_METRIC
+        share = view.daily_curves(daily.WORKABILITY_METRIC, 2)
+        np.testing.assert_allclose(
+            [point.y() for point in median.points()], share.drawn(50.0)[1]
+        )
+        assert sweeps == []
+        # Writing the session again keeps the block it was read from.
+        assert view.run_state()["daily"] == block
+    finally:
+        dialog.close()
+        window.close()
+
+
+@needs_core
+def test_a_real_run_writes_the_graph_and_reads_it_back(qapp, monkeypatch):
+    """What a sweep writes is what a second tab draws - without simulating again."""
+    window = MainWindow()
+    view = window.downtime_view
+    first, second = _downtime_tasks()
+    view.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    view.settings.years = 50
+    assert view._sweep(1) is True
+
+    run = view.run_state()
+    points = view.points_per_month()
+    block = run["daily"]
+    assert len(block) == view.op_combo.count() == 3
+    for entry in block:
+        for metric in daily.METRICS:
+            stored = entry[metric]
+            assert stored["metric"] == metric
+            assert stored["levels"] == [
+                float(level) for level in daily.DAILY_PERCENTILES
+            ]
+            assert stored["points_per_month"] == points
+            assert len(stored["values"]) == len(daily.points_of_year(points))
+            assert all(
+                len(row) == len(daily.DAILY_PERCENTILES)
+                for row in stored["values"]
+            )
+    live = {
+        (metric, scope): view.daily_curves(metric, scope)
+        for metric in daily.METRICS
+        for scope in range(3)
+    }
+
+    # A second tab, given only the file's block, draws the same curves.
+    other = MainWindow()
+    reopened = other.downtime_view
+    reopened.set_inputs(_downtime_series(), TaskSequence([first, second]))
+    assert reopened.daily_button.isEnabled() is False  # nothing run here yet
+    assert reopened.set_run(run) is True
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a stored graph is read, not simulated")
+
+    monkeypatch.setattr(reopened, "_sweep", refuse)
+    monkeypatch.setattr(reopened, "run_simulation", refuse)
+    assert reopened.has_daily is True
+    assert reopened.daily_button.isEnabled() is True
+    for scope in range(3):
+        for metric in daily.METRICS:
+            stored = reopened.daily_curves(metric, scope)
+            assert stored.label == live[(metric, scope)].label
+            assert stored.source == live[(metric, scope)].source
+            np.testing.assert_allclose(
+                stored.values, live[(metric, scope)].values, equal_nan=True
+            )
+    dialog = reopened._show_daily_chart()
+    assert dialog.isVisible() is True
+    dialog.close()
+    window.close()
+    other.close()
 
 
 def test_the_activity_grid_opens_from_its_table_cell(qapp, monkeypatch):

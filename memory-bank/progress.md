@@ -58,14 +58,19 @@
     downtime from the sweep, window waiting and workability (in percent) from the hindcast - with
     `12 x points_per_month` rows (`monthly_frame` -> `monthly_<scope>.csv`), *Show graph* opens
     `DailyChartDialog` (six P25 - P90 curves), and the log of the run sits under the table. All of
-    them are lookups into the run in memory; the points a month ride along in the `.mopr` block.
+    them are lookups into the run in memory; **what the frame and the graph show rides along in the
+    `.mopr`** (every scope at the percentile on screen, and the six curves of every point for every
+    scope and metric), so a reopened project prints them again with its export, its three ramps and
+    a working *Show graph*, while another percentile waits for a run.
 - **Heat map palettes** (`views/heat.py`, `views/heatmap_colors_dialog.py`) - **Settings > Heatmap...**
   offers 7 **sequential** (Ocean keeps `#1f77b4`) and 6 **diverging** scales, listed as the gradient
   each draws; *OK* recolours all four heat tables and their legends (backgrounds only), *Cancel*
   changes nothing; kept as a preference.
 - **One project file** (`models/project.py`, *File* menu) - one `.mopr` (`PROJECT_VERSION = 1`, plain
   JSON): the metocean canonical frame as CSV text, the sequence's `to_dict()` and the downtime run
-  (its controls and the ECDF rows of every curve); a refusal names the reason and changes nothing.
+  (its controls, the ECDF rows of every curve, the monthly analysis as its own numbers and the daily
+  graph as its six curves, `NaN` as `null`); a refusal names the reason and changes nothing, and a
+  damaged monthly or daily block costs only that view.
 - **Application identity + Help menu** - one master PNG expanded by `install_app_icon()`; `&Help`
   closes the bar (*About* with `__version__` and `PURPOSE_PARAGRAPHS`, *Licence* read from disk, the
   two links through `_open_url`), and sixteen hand-painted menu glyphs (`MENU_ICONS`) repainted on a
@@ -77,7 +82,7 @@
   *onedir* bundle per platform (`make_release.py`: CMake + Ninja -> PyInstaller -> the bundle's own
   `--selftest` gate -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on
   windows / ubuntu-22.04 / macos-15-intel; `--version` / `--selftest` need no Qt.
-- **Tests** (`tests/`) - **482 passed, 0 skipped** (~10 s): the models and their refusals, both
+- **Tests** (`tests/`) - **485 passed, 0 skipped** (~12 s): the models and their refusals, both
   analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, §6.4.3's coupled pair and
   §6.4.4 type 1's group counted by hand, determinism), the daily grids, the project document, the
   remembered state, the bridge against the real DLL, the gap filler, tables / exports / charts / tabs.
@@ -102,14 +107,16 @@
   with a record and a plan) and brings tab 5 forward. The tab carries none of those controls.
 - **The linked model is the only core** and the five tabs all work; the old `run_simulation` core and
   the Results tab were deleted.
-- `python -m pytest tests -q` -> **482 passed, 0 skipped** (~10 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **501 passed, 0 skipped** (~12 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt` (`windows-x64`
   74.1 MB, `linux-x64` 109.2 MB, `macos-x64` 61.5 MB); the CI Linux tarball runs `--selftest` in WSL.
   The macOS `.app` has never been launched, only built.
-- **A session is one `.mopr`**: *Save project* writes the record, the plan and the run together, and
-  *Open project* restores all five tabs without simulating anything.
+- **A session is one `.mopr`**: *Save project* writes the record, the plan and the run together - the
+  table's ECDF rows, the monthly analysis's numbers and the daily graph's six curves - and *Open
+  project* restores all five tabs (tab 5's monthly frame and *Show graph* included) without
+  simulating anything.
 - **Both case studies are checked by tools**: `check_case_study_ch7.py` reproduces tables 7.1 / 7.3
   (185 / 157 / 128 / 118 h) and `check_case_study_ch6.py` 6.4.1 / 6.4.2 to 0.2 points (and 6.10).
 - **`roadmap.md` holds only what is open**, and `README.md` documents the layout, the build, the CSV

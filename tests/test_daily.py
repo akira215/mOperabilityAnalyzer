@@ -12,6 +12,8 @@ percentile pass:
 
 Every test below uses a record small enough to count by hand.
 """
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -28,6 +30,7 @@ from app.analysis.daily import (
     UNITS,
     WAITING_METRIC,
     WORKABILITY_METRIC,
+    DailyCurves,
     calendar_days,
     calendar_year_codes,
     daily_curves,
@@ -330,3 +333,105 @@ def test_daily_curves_of_a_fixed_number_of_points_a_month_keep_only_those_days()
     assert whole.points_per_month is None
     assert len(whole.points) == DAY_COUNT
     assert np.isfinite(whole.curve(50.0)).all()
+
+
+# -- the curves in a project file -------------------------------------------
+def test_the_curves_round_trip_through_their_own_json():
+    """What a file keeps is the picture itself: the points and their six numbers."""
+    grid = np.full((DAY_COUNT, 2), np.nan)
+    grid[0] = [1.0, 3.0]  # 1 January: a band between two years
+    grid[points_of_year(3)[1] - 1] = [2.0, 2.0]  # 11 January: one shared value
+    curves = daily_curves(
+        DOWNTIME_METRIC, "Full project", grid, "the test record", points_per_month=3
+    )
+
+    block = curves.to_dict()
+    # Only the points are written, and a point no year answered is `null` - the
+    # only spelling JSON has for a missing number.
+    assert block["metric"] == DOWNTIME_METRIC
+    assert block["label"] == PROJECT_LABEL
+    assert block["levels"] == list(DAILY_PERCENTILES)
+    assert block["points_per_month"] == 3
+    assert block["source"] == "the test record"
+    assert len(block["values"]) == len(points_of_year(3)) == 36
+    january = np.percentile([1.0, 3.0], DAILY_PERCENTILES)
+    assert block["values"][0] == pytest.approx(list(january))
+    # A point only the two years agree on, and a point no year answered at all.
+    assert block["values"][1] == [2.0] * len(DAILY_PERCENTILES)
+    assert block["values"][2] == [None] * len(DAILY_PERCENTILES)
+    assert "NaN" not in json.dumps(block)
+
+    read = DailyCurves.from_dict(json.loads(json.dumps(block)))
+    assert read.metric == curves.metric
+    assert read.label == curves.label
+    assert read.source == curves.source
+    assert read.levels == curves.levels
+    assert read.points_per_month == curves.points_per_month
+    assert read.points == curves.points
+    # Every point that had an answer comes back, digit for digit, and the days
+    # between the points stay empty - the graph draws the same 36 points.
+    drawn = np.asarray([day - 1 for day in curves.points])
+    np.testing.assert_allclose(read.values[drawn], curves.values[drawn], equal_nan=True)
+    assert np.isnan(read.values[1, 0])  # 2 January is not a point
+    np.testing.assert_allclose(read.drawn(50.0)[1], curves.drawn(50.0)[1])
+    assert read.maximum() == pytest.approx(curves.maximum())
+    assert read.unit == curves.unit
+
+
+def test_the_whole_year_round_trips_without_a_resolution():
+    """``points_per_month = None`` is every day of the model's year, and no fewer."""
+    curves = daily_curves(
+        WORKABILITY_METRIC, "Export cable", np.full((DAY_COUNT, 1), 40.0), "the record"
+    )
+    block = curves.to_dict()
+    assert block["points_per_month"] is None
+    assert len(block["values"]) == DAY_COUNT
+    read = DailyCurves.from_dict(block)
+    assert read.points_per_month is None
+    assert read.points == tuple(range(1, DAY_COUNT + 1))
+    for level in DAILY_PERCENTILES:
+        assert read.curve(level)[0] == pytest.approx(40.0)
+        assert read.curve(level)[-1] == pytest.approx(40.0)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(
+            lambda block: block.update(metric="Pressure (hPa)"), id="unknown metric"
+        ),
+        pytest.param(
+            lambda block: block.update(levels=[25.0, 50.0]), id="other levels"
+        ),
+        pytest.param(
+            lambda block: block.update(points_per_month=0), id="no resolution"
+        ),
+        pytest.param(
+            lambda block: block.update(points_per_month=99), id="wide resolution"
+        ),
+        pytest.param(lambda block: block["values"].pop(), id="a point short"),
+        pytest.param(
+            lambda block: block["values"][3].pop(), id="a level short on one point"
+        ),
+        pytest.param(
+            lambda block: block["values"][3].__setitem__(0, "two"),
+            id="a word for a number",
+        ),
+        pytest.param(lambda block: block.pop("values"), id="no values"),
+    ],
+)
+def test_curves_that_are_not_drawable_are_refused(damage):
+    """A file's curves are read whole or not at all: half a curve joins two months."""
+    grid = np.ones((DAY_COUNT, 1))
+    block = daily_curves(
+        DOWNTIME_METRIC, "Full project", grid, "the record", points_per_month=3
+    ).to_dict()
+    damage(block)
+    with pytest.raises(ValueError):
+        DailyCurves.from_dict(block)
+
+
+def test_curves_that_are_not_an_object_are_refused():
+    for block in (None, [], "curves", 3):
+        with pytest.raises(ValueError):
+            DailyCurves.from_dict(block)

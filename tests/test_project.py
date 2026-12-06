@@ -28,7 +28,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from app.analysis.linked import DowntimeTable
+from app.analysis.daily import (
+    DAILY_PERCENTILES,
+    METRICS,
+    PROJECT_LABEL,
+    points_of_year,
+)
+from app.analysis.linked import DowntimeTable, MONTHLY_HEADERS
 from app.bridge.markov_core import MarkovCoreError, locate_library
 from app.models.activity import Activity, HsTpTable, Link, LinkKind
 from app.models.metocean import MetoceanSeries, ValidationIssue
@@ -84,6 +90,28 @@ def _table() -> DowntimeTable:
     )
 
 
+def _monthly(points: int = 4, scopes: int = 3) -> dict:
+    """A monthly block as :meth:`DowntimeView._monthly_state` writes one.
+
+    One entry per entry of the scope picker - the project and the plan's two
+    operations - each the three columns of that table as twelve rows of ``points``
+    numbers, and one point no year answered, which JSON spells ``None``.
+    """
+    rows = [
+        [float(month * points + column) for column in range(points)]
+        for month in range(12)
+    ]
+    rows[0][1] = None
+    return {
+        "level": 50.0,
+        "scope": 1,
+        "scopes": [
+            {header: [list(row) for row in rows] for header in MONTHLY_HEADERS[1:]}
+            for _ in range(scopes)
+        ],
+    }
+
+
 def _run(table: DowntimeTable) -> dict:
     """A downtime block as :meth:`DowntimeView.run_state` writes one."""
     return {
@@ -102,8 +130,37 @@ def _run(table: DowntimeTable) -> dict:
         "prepared_ms": 5,
         "sweep_ms": 120,
         "curves": [table.to_dict(), table.to_dict()],
+        "monthly": _monthly(),
+        "daily": _daily(),
     }
 
+
+def _daily(points: int = 4, scopes: int = 3) -> list:
+    """A daily block as :meth:`DowntimeView._daily_state` writes one.
+
+    One entry per entry of the scope picker - the project and the plan's two
+    operations - each the three metrics' six curves over the ``12 * points`` days
+    of the resolution the file recorded, so a reopened project can draw the whole
+    graph. One point of every curve is a day no year answered, which JSON spells
+    ``None``.
+    """
+    levels = [float(level) for level in DAILY_PERCENTILES]
+    rows = [[level + day for level in levels] for day in range(12 * points)]
+    rows[0][-1] = None
+    return [
+        {
+            metric: {
+                "metric": metric,
+                "label": PROJECT_LABEL if index == 0 else f"task {index}",
+                "levels": list(levels),
+                "points_per_month": points,
+                "source": f"the 3 simulated year(s) of {index} run(s)",
+                "values": [list(row) for row in rows],
+            }
+            for metric in METRICS
+        }
+        for index in range(scopes)
+    ]
 
 
 # -- the document ----------------------------------------------------------
@@ -154,6 +211,18 @@ def test_a_project_round_trips_through_its_file(tmp_path):
     assert table.n == 3
     assert table.tight is True
     assert [point.level for point in table.percentiles()] == [50.0, 80.0, 90.0]
+    # The monthly analysis travels beside those rows as its own numbers: every
+    # scope at the percentile on screen, and a point no year answered as a null -
+    # the only spelling JSON has for it, since a bare NaN is not JSON at all.
+    block = project.downtime["monthly"]
+    assert block["level"] == 50.0
+    assert block["scope"] == 1
+    assert len(block["scopes"]) == 3
+    january = block["scopes"][0][MONTHLY_HEADERS[1]]
+    assert len(january) == 12
+    assert january[0][1] is None
+    assert january[0][2] == 2.0
+    assert "NaN" not in path.read_text(encoding="utf-8")
 
 
 def test_an_empty_session_is_a_file_of_nulls(tmp_path):
@@ -293,6 +362,35 @@ def test_the_window_writes_and_reads_the_whole_session(qapp, tmp_path):
     assert written["points_per_month"] == 4
     assert view.settings.points_per_month == 4
     assert len(written["curves"]) == 2
+    # The monthly analysis comes back as the numbers the file kept - the scope on
+    # screen, the percentile it was saved with, and the point no year answered
+    # left blank - so the frame is not empty on reopening.
+    assert view.has_monthly is True
+    assert view.monthly_table.rowCount() == 12 * 4
+    assert view.op_combo.currentIndex() == 1
+    assert view.monthly_level() == 50.0
+    assert view.monthly_table.item(0, 0).text() == "1 January"
+    assert view.monthly_table.item(1, 1).text() == ""
+    assert view.monthly_table.item(2, 1).text() == "2.00"
+    # Its export follows the numbers, not a run, and the graph comes back as the
+    # rows it kept, so *Show graph* is live without a simulation: only another
+    # percentile of the frame waits for *Run Simulation*, which the log says.
+    assert view.monthly_export_button.isEnabled() is True
+    assert view.percentile_combo.isEnabled() is False
+    assert view.has_daily is True
+    assert view.daily_button.isEnabled() is True
+    # The graph's own scope picker lists the plan's operations, as a live run's does.
+    assert view.daily_scopes() == ["Full project", "Lay cable", "Trench"]
+    curves = view.daily_curves(METRICS[0], 1)
+    assert curves.label == "task 1"
+    assert curves.points_per_month == 4
+    assert curves.points == points_of_year(4)
+    assert curves.source == "the 3 simulated year(s) of 1 run(s)"
+    assert "every scope at the percentile it was saved with" in view.log.toPlainText()
+    assert "The daily graph comes back the same way" in view.log.toPlainText()
+    # Writing it again yields the blocks it was read from: nothing is lost back.
+    assert written["monthly"] == _monthly()
+    assert written["daily"] == _daily()
     window.close()
     opened.close()
 
@@ -316,6 +414,152 @@ def test_a_run_that_cannot_be_read_leaves_the_table_empty_and_says_why(qapp, tmp
     window.close()
 
 
+def test_a_run_written_before_the_monthly_analysis_still_shows_its_table(
+    qapp, tmp_path
+):
+    """A file without the monthly block opens as it always did: table, no frame."""
+    run = _run(_table())
+    del run["monthly"]
+    del run["daily"]  # a file written before the graph was kept either
+    path = tmp_path / f"older{FILE_SUFFIX}"
+    Project(series=_series(), sequence=_plan(), downtime=run).save(path)
+
+    window = MainWindow()
+    assert window.load_project(path) is True
+    view = window.downtime_view
+    assert view.has_run is True
+    assert view.table.rowCount() == 3
+    # The resolution still shapes the (empty) monthly analysis, as it did before.
+    assert view.settings.points_per_month == 4
+    assert view.monthly_table.rowCount() == 12 * 4
+    assert view.has_monthly is False
+    assert view.monthly_table.item(0, 1).text() == ""
+    assert "does not carry" in view.log.toPlainText()
+    # Nothing to draw either: the graph and the percentile picker wait for a run.
+    assert view.has_daily is False
+    assert view.daily_button.isEnabled() is False
+    assert view._show_daily_chart() is None
+    assert "The daily graph needs the simulated years" in view.log.toPlainText()
+    # And saving it again writes the blocks the rest of the session now has space
+    # for: an empty frame is still a frame, and a graph never computed is null.
+    assert window.project().downtime["monthly"] is None
+    assert window.project().downtime["daily"] is None
+    window.close()
+
+
+def test_monthly_numbers_that_cannot_be_read_cost_only_the_monthly_frame(
+    qapp, tmp_path
+):
+    """A damaged monthly block loses the frame, never the table above it."""
+    document = Project(
+        series=_series(), sequence=_plan(), downtime=_run(_table())
+    ).to_dict()
+    # A row of the second scope holds one number where four belong.
+    document["downtime"]["monthly"]["scopes"][1][MONTHLY_HEADERS[2]] = [[1.0]]
+    path = tmp_path / f"half{FILE_SUFFIX}"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    window = MainWindow()
+    assert window.load_project(path) is True
+    view = window.downtime_view
+    # The run is untouched: its table and its percentiles are the file's own, and
+    # the project is not refused over one column of the frame beside it.
+    assert view.has_run is True
+    assert view.table.rowCount() == 3
+    assert "Read from a project file" in view.log.toPlainText()
+    assert view.has_monthly is False
+    assert view.monthly_values(0, view.monthly_level()) is None
+    assert view.monthly_table.item(0, 1).text() == ""
+    assert view.monthly_export_button.isEnabled() is False
+    assert view.monthly_heat_check.isEnabled() is False
+    assert "does not carry" in view.log.toPlainText()
+    window.close()
+
+
+def test_daily_curves_that_cannot_be_read_cost_only_the_graph(qapp, tmp_path):
+    """A damaged scope of the graph loses that scope's curves, not the run."""
+    document = Project(
+        series=_series(), sequence=_plan(), downtime=_run(_table())
+    ).to_dict()
+    # The second scope of the downtime curves holds five numbers where six belong.
+    document["downtime"]["daily"][1][METRICS[0]]["values"][3] = [1.0] * 5
+    path = tmp_path / f"lines{FILE_SUFFIX}"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    window = MainWindow()
+    assert window.load_project(path) is True
+    view = window.downtime_view
+    # The table and the frame beside it are untouched, and the graph still opens
+    # on the scopes the file could read.
+    assert view.has_run is True
+    assert view.table.rowCount() == 3
+    assert view.has_monthly is True
+    assert view.daily_button.isEnabled() is True
+    assert view.daily_curves(METRICS[0], 0) is not None
+    # The damaged operation has no graph at all - not its neighbour's, which is
+    # what a block read by position must never hand over.
+    assert view.daily_curves(METRICS[0], 1) is None
+    assert view.daily_curves(METRICS[2], 1) is None
+    assert view.daily_curves(METRICS[0], 2) is not None
+    window.close()
+
+
+def test_a_graph_that_cannot_be_read_at_all_greys_its_button(qapp, tmp_path):
+    """A block of nothing but damage is no block: *Show graph* waits for a run."""
+    document = Project(
+        series=_series(), sequence=_plan(), downtime=_run(_table())
+    ).to_dict()
+    document["downtime"]["daily"] = "six curves"
+    path = tmp_path / f"blur{FILE_SUFFIX}"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    window = MainWindow()
+    assert window.load_project(path) is True
+    view = window.downtime_view
+    assert view.has_run is True
+    assert view.has_monthly is True
+    assert view.has_daily is False
+    assert view.daily_button.isEnabled() is False
+    assert view._show_daily_chart() is None
+    assert "The daily graph needs the simulated years" in view.log.toPlainText()
+    # Saving it again writes no graph rather than half of one.
+    assert window.project().downtime["daily"] is None
+    window.close()
+
+
+def test_stored_curves_answer_only_at_the_resolution_they_were_written_at(
+    qapp, tmp_path
+):
+    """Another *points per month* is another graph: the stored curves step aside."""
+    path = tmp_path / f"resolution{FILE_SUFFIX}"
+    Project(series=_series(), sequence=_plan(), downtime=_run(_table())).save(path)
+
+    window = MainWindow()
+    assert window.load_project(path) is True
+    view = window.downtime_view
+    assert view.has_daily is True
+
+    # The settings dialog moves the resolution, as a user would: the run stays on
+    # screen, and both the frame and the graph - written at four points a month -
+    # have nothing to draw from the file.
+    view.settings.points_per_month = 3
+    view._fill_monthly()
+    assert view.has_run is True
+    assert view.has_monthly is False
+    assert view.has_daily is False
+    assert view.daily_button.isEnabled() is False
+    assert view.daily_curves(METRICS[0], 0) is None
+
+    # Put it back and the same numbers answer again: nothing was thrown away.
+    view.settings.points_per_month = 4
+    view._fill_monthly()
+    assert view.has_monthly is True
+    assert view.has_daily is True
+    assert view.daily_button.isEnabled() is True
+    assert view.daily_curves(METRICS[0], 0).points == points_of_year(4)
+    window.close()
+
+
 def test_a_file_that_cannot_be_opened_changes_nothing(qapp, tmp_path, monkeypatch):
     """A refused file leaves the session on screen exactly as it was."""
     seen: list[str] = []
@@ -336,7 +580,6 @@ def test_a_file_that_cannot_be_opened_changes_nothing(qapp, tmp_path, monkeypatc
     assert len(window.import_view.series) == 4
     assert window.downtime_view.has_run is True
     window.close()
-
 
 
 def test_a_new_project_empties_the_window_after_asking(qapp, monkeypatch):
@@ -391,7 +634,6 @@ def test_save_as_names_the_file_and_save_writes_it_again(qapp, tmp_path, monkeyp
     assert asked == ["asked"]
     assert json.loads(written.read_text(encoding="utf-8"))["version"] == PROJECT_VERSION
     window.close()
-
 
 
 # -- a run that was actually computed --------------------------------------
@@ -473,6 +715,33 @@ def test_a_computed_run_is_the_table_the_file_shows(qapp, tmp_path):
         [restored.table.item(row, column).text() for column in range(4)]
         for row in range(restored.table.rowCount())
     ] == computed
+    # The monthly analysis comes back the same way - every scope, at the percentile
+    # it was written at - so the frame beside the table is not empty either.
+    computed_monthly = [
+        [view.monthly_table.item(row, column).text() for column in range(4)]
+        for row in range(view.monthly_table.rowCount())
+    ]
+    assert computed_monthly and computed_monthly[0][1]
+    assert [
+        [restored.monthly_table.item(row, column).text() for column in range(4)]
+        for row in range(restored.monthly_table.rowCount())
+    ] == computed_monthly
+    # And the daily graph comes back with them: *Show graph* is live on the
+    # reopened project - no sweep behind it - and the curves it draws are the ones
+    # the run computed, for every metric and every scope.
+    assert restored.daily_button.isEnabled() is True
+    for metric in METRICS:
+        for scope in range(restored.op_combo.count()):
+            kept = restored.daily_curves(metric, scope)
+            computed_curves = view.daily_curves(metric, scope)
+            assert kept.label == computed_curves.label
+            assert kept.source == computed_curves.source
+            np.testing.assert_allclose(
+                kept.values, computed_curves.values, equal_nan=True
+            )
+    graph = restored._show_daily_chart()
+    assert graph is not None and graph.isVisible() is True
+    graph.close()
     # Writing it again yields the same block: the file loses nothing on the way back.
     assert opened.project().downtime == run
     # The controls came back, and stay frozen until *Run* recomputes the sweep.
@@ -490,7 +759,6 @@ def test_a_computed_run_is_the_table_the_file_shows(qapp, tmp_path):
     assert restored.settings.linked is True
     window.close()
     opened.close()
-
 
 
 def test_a_filled_record_is_saved_with_its_note(qapp, tmp_path):

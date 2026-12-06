@@ -29,6 +29,10 @@ supplied a value, ``NaN`` where a year supplied nothing. Keeping the years apart
 is the whole point: a percentile of a day needs more than one number, and
 averaging a day over the years first would leave the six curves on top of each
 other.
+
+The curves themselves travel in a project file (:meth:`DailyCurves.to_dict`), as
+the points they are drawn on and one row of six numbers per point, so a reopened
+project draws the picture it was saved with while the grids stay behind.
 """
 from __future__ import annotations
 
@@ -311,6 +315,98 @@ class DailyCurves:
         finite = np.asarray(self.values, dtype=float)
         finite = finite[np.isfinite(finite)]
         return float(finite.max()) if finite.size else 0.0
+
+    # -- the file ------------------------------------------------------------
+
+    def to_dict(self) -> dict:
+        """The curves as plain JSON - the shape :meth:`from_dict` reads back.
+
+        Written are the points the curves are drawn on and one row of
+        ``len(levels)`` numbers per point; the rest of the year is empty by
+        construction, since ``points_per_month`` names the same days the monthly
+        table reports. A point no year answered stays ``null``, the only spelling
+        JSON has for a missing number - the same rule the monthly analysis
+        follows, so one strict reader opens both. This is what lets *Show graph*
+        open on a reopened project: the six percentiles of a point need the
+        ``(day, year)`` grids, and the grids stay behind.
+        """
+        return {
+            "metric": self.metric,
+            "label": self.label,
+            "levels": [float(level) for level in self.levels],
+            "points_per_month": self.points_per_month,
+            "source": self.source,
+            "values": [
+                [
+                    float(value) if np.isfinite(value) else None
+                    for value in self.values[day - 1]
+                ]
+                for day in self.points
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data) -> "DailyCurves":
+        """Read the curves :meth:`to_dict` wrote, or raise :class:`ValueError`.
+
+        What a project file carries has to be drawable exactly as it stands: the
+        six levels the window has a series for, the metric its y axis is titled
+        with, and one row of six numbers per point of the resolution it records.
+        Anything else is refused rather than half-drawn - a curve missing a
+        point would join two days a month apart.
+        """
+        if not isinstance(data, dict):
+            raise ValueError("the daily curves are not an object")
+        metric = data.get("metric")
+        if metric not in METRICS:
+            raise ValueError(f"the metric must be one of {METRICS}, got {metric!r}")
+        try:
+            levels = tuple(float(level) for level in data["levels"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"the levels must be {DAILY_PERCENTILES}") from None
+        if levels != DAILY_PERCENTILES:
+            raise ValueError(f"the levels must be {DAILY_PERCENTILES}, got {levels}")
+        count = data.get("points_per_month")
+        if count is not None:
+            try:
+                count = int(count)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"points_per_month must be a number, got {count!r}"
+                ) from None
+            if not MIN_POINTS_PER_MONTH <= count <= MAX_POINTS_PER_MONTH:
+                raise ValueError(
+                    f"points_per_month must be {MIN_POINTS_PER_MONTH} ... "
+                    f"{MAX_POINTS_PER_MONTH}, got {count}"
+                )
+        points = (
+            tuple(range(1, DAY_COUNT + 1)) if count is None else points_of_year(count)
+        )
+        rows = data.get("values")
+        if not isinstance(rows, list) or len(rows) != len(points):
+            raise ValueError(f"the values must hold one row per point ({len(points)})")
+        values = np.full((DAY_COUNT, len(levels)), np.nan)
+        for row, cells in enumerate(rows):
+            if not isinstance(cells, list) or len(cells) != len(levels):
+                raise ValueError(f"point {points[row]} must hold {len(levels)} value(s)")
+            for column, cell in enumerate(cells):
+                if cell is None:
+                    continue
+                try:
+                    values[points[row] - 1, column] = float(cell)
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"point {points[row]} holds {cell!r}, which is not a number"
+                    ) from None
+        return cls(
+            metric=metric,
+            label=str(data.get("label") or PROJECT_LABEL),
+            levels=levels,
+            values=values,
+            source=str(data.get("source") or ""),
+            points_per_month=count,
+            points=points,
+        )
 
 
 def _percentile_rows(grid: np.ndarray, days, levels) -> np.ndarray:

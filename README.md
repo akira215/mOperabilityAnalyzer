@@ -118,15 +118,20 @@ is still a triangle. No icon set is bundled, credited or downloaded.
 
 *File > Save project* writes the whole session to one `.mopr` file: the metocean record
 (the canonical frame as CSV text, with the column map and the import's notes), the task
-plan (`TaskSequence.to_dict()`) and the downtime run - its controls and the ECDF rows and
-percentiles of every curve. *File > Open project* puts the three back on screen in the
-order the tabs need them, and nothing is simulated: the table is the one the run that
+plan (`TaskSequence.to_dict()`) and the downtime run - its controls, the ECDF rows and
+percentiles of every curve, and the numbers of the monthly analysis: the three columns of
+every scope at the percentile on screen. *File > Open project* puts the three back on screen
+in the order the tabs need them, and nothing is simulated: the table is the one the run that
 wrote the file produced, so it shows even on a machine without the core library, and the
 controls come back - in the Simulation settings dialog too - so one press of
-*Run Simulation* reproduces the sweep. The monthly analysis and the daily graph need the
-simulated years themselves and are not kept - the points a month they are drawn at are, so
-they come back at that resolution - and the tab says so until *Run Simulation* is pressed.
-The document is plain JSON, so it can be read, diffed
+*Run Simulation* reproduces the sweep. The monthly table comes back the same way - its rows,
+its export and its three colour scales, the scope picker being a lookup over the stored
+numbers - and so does the **daily graph**: the six percentiles of every one of its points,
+for the project and for every operation, travel with the run, so *Show graph* opens on a
+reopened file without simulating anything. Only another percentile of that table needs the
+simulated years and waits for that press, which the tab says under the table. The points a
+month the frame is drawn at travel with it, and a point no year answered is written as
+`null` rather than as a bare `NaN`. The document is plain JSON, so it can be read, diffed
 and mailed; `PROJECT_VERSION` is refused by name ("written by a newer version") rather than
 guessed at. Saving an empty window is allowed: a block the session does not have is
 `null`.
@@ -625,10 +630,13 @@ day's and hour's run of the sweep and redraws both; a row of **check boxes** nam
 next to a swatch of its colour and hides it alone, and a run the model refuses closes the
 window rather than leave a picture of numbers that are gone.
 
-The **Monthly Analysis** frame carries a pair of buttons of its own, and both need a
-run rather than a table. Its two pickers say what the rows measure - the **Scope**, the whole
-project (the default) or one operation, and the **Percentile**, P25 to P90 with P50 the
-default - and both are lookups into the run in memory: no simulation, a new column at once.
+The **Monthly Analysis** frame carries a pair of buttons of its own, and both need numbers
+rather than a table: a run in memory, or the ones a project file kept. Its two pickers say
+what the rows measure - the **Scope**, the whole project (the default) or one operation, and
+the **Percentile**, P25 to P90 with P50 the default - and both are lookups into the run in
+memory: no simulation, a new column at once. A reopened project keeps the numbers of one
+percentile, the one it was saved at, so its scope picker reads them at once and only the
+percentile picker waits for *Run Simulation*.
 **Export table as...** writes the rows on screen - `12 × points per month` of them, the point
 spelled out (`3 April`), the downtime and the window waiting time in hours to two decimals and
 the workability in percent, as numbers and not as text, so the file can be summed and plotted
@@ -640,10 +648,12 @@ thicker, each curve behind its own check box. Its own **Metric** picker chooses 
 **downtime** (the chosen hour's run picked out of every point of the sweep) or the hindcast's
 own **window waiting time** and **workability** (measured on the record, one value per calendar
 day and year); its own **Scope** picker chooses the whole project or one task. Every
-combination is a lookup into the run that is already there - nothing is simulated again, and
-changing either picker redraws at once. A share always fills the 0 - 100 % axis, hours get a
-round top about five grid lines above the tallest curve, 29 February is left out because the
-model's year has 365 days, and a run the model refuses closes this window as well.
+combination is a lookup into the run that is already there - or into the curves a project
+file kept, which is what lets *Show graph* open on a reopened project: nothing is simulated
+again, and changing either picker redraws at once. A share always fills the 0 - 100 % axis,
+hours get a round top about five grid lines above the tallest curve, 29 February is left out
+because the model's year has 365 days, and a run the model refuses closes this window as
+well.
 
 | Field | Required | Example aliases |
 |-------|----------|-----------------|
@@ -741,9 +751,11 @@ answer can be counted by hand, including the worked example of figure 6.6
 a pair that finishes back to back, and the three couplings the joint chain cannot carry.
 `tests/test_daily.py` pins the daily graph's two grids - the record's own waiting time and
 workability counted per calendar day and year with 29 February left out, and the sweep's runs of
-one hour - the six percentiles taken across a day's years, and the points a month that cut every
+one hour - the six percentiles taken across a day's years, the points a month that cut every
 month into equal parts (`month_points`, `points_of_year`) so the graph and the monthly table
-describe the same days.
+describe the same days, and the JSON a project file keeps of those curves (`to_dict` /
+`from_dict`, a missing number as `null`, a curve a file cannot draw refused rather than
+half-read).
 `tests/test_project.py` pins the project document: a window saved and reopened gives the same
 record, the same plan (task for task, `to_dict()` against `to_dict()`) and the same table numbers,
 an empty window writes `null` blocks, and a file with another version, a wrong block type, a

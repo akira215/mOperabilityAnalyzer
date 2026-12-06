@@ -78,11 +78,19 @@ operation. It is the same run either way: the sweep computes every day, so the
 scope, the percentile and the points a month are lookups, never a simulation.
 *Export table as...* writes the rows on screen (:func:`~app.analysis.linked.monthly_frame`),
 and *Show graph* opens the graph (:mod:`app.views.daily_chart`): the same points,
-six curves for P25 ... P90. Both need a run rather than a table, and the graph
-window follows the tab the same way - redrawn by another hour, closed when the
-run goes. Under its table sits the log of the run - the model's library, the sweep
-and what it took, the mode and the operations with their influence periods - the
-part of the run its two tables do not show.
+six curves for P25 ... P90. The window follows the tab the same way - redrawn by
+another hour, closed when the run goes. Under its table sits the log of the run -
+the model's library, the sweep and what it took, the mode and the operations with
+their influence periods - the part of the run its two tables do not show.
+
+What that frame shows is also what a project file keeps of it
+(:mod:`app.models.project`): the three columns of every scope, at the percentile
+on screen, as the numbers themselves rather than as the ``(day, year)`` grids
+behind them, and the six curves of its graph for every scope and metric, point by
+point. A reopened project therefore prints the same rows *and* opens the same
+graph without the simulated years and without the core library; another
+percentile of the table is the one thing left that needs *Run Simulation*, which
+is exactly what the run's controls are for.
 """
 from __future__ import annotations
 
@@ -267,8 +275,10 @@ class DowntimeView(QWidget):
         #: above the table can name what moved since. ``None`` while nothing is run.
         self._snapshot: staleness.RunSnapshot | None = None
         #: The run a project file carried, while the tab shows a stored table
-        #: instead of one it computed: ``{"numbers", "tables", "reported"}``.
-        #: ``None`` as soon as the tab owns its runs again (a sweep, a new plan).
+        #: instead of one it computed: ``{"numbers", "tables", "reported",
+        #: "monthly", "daily"}``, the monthly analysis and the graph's curves
+        #: being ``None`` for a file that kept neither. ``None`` as soon as the tab
+        #: owns its runs again (a sweep, a new plan).
         self._restored: dict | None = None
         #: True while the controls are filled - that is not the user's choice.
         self._syncing = False
@@ -392,6 +402,48 @@ class DowntimeView(QWidget):
         """True while the tab shows a run - one computed here or read from a file."""
         return self._table is not None
 
+    @property
+    def has_monthly(self) -> bool:
+        """True while the monthly analysis reports numbers - a run, or a file's own.
+
+        The frame's export, its graph and its colour scale follow this rather than
+        :attr:`has_run`, because a project file carries the monthly numbers
+        themselves: they come back with the table, without the simulated years.
+        Another percentile still needs those years - the file keeps the one
+        percentile it shows, not the six its graph draws - so the percentile
+        picker waits for *Run Simulation*, while the graph has curves of its own
+        (:attr:`has_daily`).
+
+        A stored resolution answers only at the resolution it was written for
+        (:meth:`_restored_monthly`), so settings that moved *points per month*
+        away from it leave nothing to report until the runs are computed again.
+        """
+        if self._result is not None and self._inputs is not None:
+            return True
+        return (
+            self._restored_monthly(self.op_combo.currentIndex(), self.monthly_level())
+            is not None
+        )
+
+    @property
+    def has_daily(self) -> bool:
+        """True while the daily graph has curves - a run's, or a file's own.
+
+        The graph draws six percentiles of every point of the year, which only
+        the ``(day, year)`` grids of a run can make; a project file therefore
+        keeps the curves themselves (:meth:`_daily_state`), so a reopened project
+        opens the same picture without simulating anything again. A run in memory
+        answers from its grids, and needs the record behind them, exactly as
+        before.
+        """
+        if self._restored_daily(0, daily.DOWNTIME_METRIC) is not None:
+            return True
+        return (
+            self._result is not None
+            and self._inputs is not None
+            and self._analysed_series() is not None
+        )
+
     def run_state(self) -> dict | None:
         """The run on screen as plain JSON, for a project file (roadmap §5).
 
@@ -399,10 +451,15 @@ class DowntimeView(QWidget):
         the timestep, the mode, the seed, the curve on screen - and ``curves``
         holds the ECDF rows and the reported percentiles of *every* curve of that
         start, so a reopened project shows the same table without the core library
-        and without simulating anything (decision (c)). ``None`` when there is no
-        table to write. A table that has gone out of date is still written: it is
-        what the tab shows, and its own ``years``/``step_minutes``/``linked`` say
-        how it was made, while the strip above it in the session says what moved.
+        and without simulating anything (decision (c)). ``monthly`` holds what the
+        frame beside it holds, as the numbers of the table (:meth:`_monthly_state`),
+        and ``daily`` the six curves of its graph for every scope and metric
+        (:meth:`_daily_state`): the two parts of the tab the run's rows could not
+        do without.
+        ``None`` when there is no table to write. A table that has gone out of
+        date is still written: it is what the tab shows, and its own
+        ``years``/``step_minutes``/``linked`` say how it was made, while the strip
+        above it in the session says what moved.
         """
         numbers = self._run_numbers()
         key = self.start_key()
@@ -428,7 +485,77 @@ class DowntimeView(QWidget):
             "prepared_ms": numbers["prepared_ms"],
             "sweep_ms": numbers["sweep_ms"],
             "curves": [table.to_dict() for table in tables],
+            "monthly": self._monthly_state(),
+            "daily": self._daily_state(),
         }
+
+    def _monthly_state(self) -> dict | None:
+        """The monthly analysis as plain JSON, beside the table it belongs to.
+
+        The table and its three colour ramps are drawn from ``(day, year)`` grids
+        that only a run can make, so what is written is the numbers themselves:
+        every scope of the picker at the percentile on screen, one ``(12, points)``
+        grid per column, and a point no year answered left ``null`` - which is
+        also the only spelling JSON has for a missing number.
+
+        Every scope and not just the one on screen, so the scope picker keeps
+        working after reopening (a lookup either way, never a simulation), while
+        the percentile picker beside it waits for *Run Simulation*: the file
+        carries the one percentile it shows, and the six the graph draws are
+        :meth:`_daily_state`'s own block.
+
+        ``None`` when the frame holds nothing - before a run, and after a project
+        whose own file kept no monthly numbers was opened.
+        """
+        level = self.monthly_level()
+        scopes = []
+        for index in range(self.op_combo.count()):
+            values = self.monthly_values(index, level)
+            if values is None:
+                return None
+            scopes.append(
+                {
+                    header: _grid_to_json(values[header])
+                    for header in MONTHLY_HEADERS[1:]
+                }
+            )
+        if not scopes:
+            return None
+        return {
+            "level": level,
+            "scope": self.op_combo.currentIndex(),
+            "scopes": scopes,
+        }
+
+    def _daily_state(self) -> list | None:
+        """The daily graph as plain JSON: six curves per scope and per metric.
+
+        The graph draws six percentiles of every point of the year, which only
+        the ``(day, year)`` grids of a run can make - so what a project file keeps
+        is the curves themselves (:meth:`~app.analysis.daily.DailyCurves.to_dict`):
+        the project and every operation, all three metrics, at the points of the
+        resolution on screen. That is exactly what *Show graph* draws, so a
+        reopened project opens the same picture without the simulated years and
+        without this record.
+
+        A run in memory answers from its grids, and a run read from a file
+        carries its own curves forward - resaving a reopened project therefore
+        loses nothing back. A scope that cannot be drawn is written as ``null`` in
+        its own place, so it neither invents curves nor shifts its neighbour's;
+        ``None`` for the whole block when no scope can be drawn at all, which is
+        also what a file written before the graph was kept reads as.
+        """
+        entries = []
+        for index in range(self.op_combo.count()):
+            curves = {}
+            for metric in daily.METRICS:
+                found = self.daily_curves(metric, index)
+                if found is None:
+                    curves = None  # this scope has no graph: a null in its place
+                    break
+                curves[metric] = found.to_dict()
+            entries.append(curves)
+        return entries if any(entries) else None
 
     def _run_numbers(self) -> dict | None:
         """The counts and timings of the run on screen - what the file and the tab say."""
@@ -473,11 +600,13 @@ class DowntimeView(QWidget):
         """Show the run a project file carries: its table and its controls, no run.
 
         Nothing is simulated and the core library is not needed - the ECDF rows of
-        every curve are rebuilt from the file - so the tab shows what the sweep
-        that wrote the file produced (roadmap §5, decision (c)). The controls come
-        back with it, so *Run Simulation* recomputes that sweep; the monthly
-        analysis and the daily graph need the runs themselves and stay empty until
-        then - at the resolution the file recorded, since that one it does carry.
+        every curve are rebuilt from the file, and the monthly analysis comes back
+        as the numbers it kept - so the tab shows what the sweep that wrote the
+        file produced (roadmap §5, decision (c)). The controls come back with it,
+        so *Run Simulation* recomputes that sweep; the daily graph needs the runs
+        themselves (six percentiles of every point, not the one the file kept) and
+        waits for that run, at the resolution the file recorded, since that one it
+        does carry.
 
         Returns ``True`` when a table was restored, and ``False`` - with the tab
         left empty - for a project without a run or one whose tables cannot be
@@ -533,11 +662,23 @@ class DowntimeView(QWidget):
             tables = [DowntimeTable.from_dict(block) for block in blocks]
         except ValueError as exc:
             return self._refuse_restore(f"its table cannot be read ({exc})")
+        # The monthly analysis travels as the numbers of its own table: every
+        # scope at the percentile the file was saved at. A block that cannot be
+        # read costs those numbers alone - the table above it is worth more than
+        # the frame beside it - so it falls back to the empty monthly analysis.
+        monthly = _restored_monthly_block(data.get("monthly"), points)
+        # The daily graph travels as its six curves, one set per scope and
+        # metric: the percentiles of the same points, which only the simulated
+        # years could compute again. A block that cannot be read costs the graph
+        # alone, and a file that kept none greys *Show graph* until a run.
+        graph = _restored_daily_block(data.get("daily"))
 
         self._restored = {
             "numbers": numbers,
             "tables": tables,
             "reported": [_stored_percentiles(block) for block in blocks],
+            "monthly": monthly,
+            "daily": graph,
         }
         # The controls come back with the run, so *Run Simulation* recomputes the
         # sweep the file carries and the settings dialog shows it.
@@ -562,12 +703,21 @@ class DowntimeView(QWidget):
             self.date_edit.setDate(QDate(YEAR, month, day))
             if 0 <= curve < self.curve_combo.count():
                 self.curve_combo.setCurrentIndex(curve)
+            # The two monthly pickers come back where they were saved: the scope
+            # the frame showed, and the one percentile the file carries.
+            if monthly is not None:
+                if monthly["scope"] < self.op_combo.count():
+                    self.op_combo.setCurrentIndex(monthly["scope"])
+                self.percentile_combo.setCurrentIndex(
+                    list(daily.DAILY_PERCENTILES).index(monthly["level"])
+                )
         finally:
             self._syncing = False
         self._show_restored()
-        # The file's own resolution shapes the (still empty) monthly analysis:
-        # its numbers need the runs, which is what *Run Simulation* recomputes.
-        self._clear_monthly()
+        # The frame beside the table shows the numbers the file kept - or, for a
+        # file written before the monthly analysis was kept, stays empty at the
+        # resolution it recorded until *Run Simulation* recomputes the runs.
+        self._fill_monthly()
         # The run the file carried is the tab's reference point from here on.
         self._snapshot = staleness.take(self.settings, self.series, self.sequence)
         self._refresh_stale()
@@ -1291,39 +1441,68 @@ class DowntimeView(QWidget):
             if numbers["linked"]
             else "independent baseline"
         )
-        return "\n".join(
-            [
-                "Read from a project file: the table and its percentiles are the "
-                "ones the run produced, kept as numbers, so they show without the "
-                "core library and without simulating anything.",
-                f"Sweep: every day of the year at {hours_label(self._hours)} "
-                f"({numbers['runs']} start date(s)), {numbers['years']} simulated "
-                f"year(s) each; prepared in {numbers['prepared_ms']} ms, simulated "
-                f"in {numbers['sweep_ms']} ms. Seed: {SEED}.",
-                f"Start: {self.start_label()}, timestep {numbers['step_minutes']} min",
-                f"Mode: {mode}",
-                "",
-                "The monthly analysis and the daily graph are not kept in the "
-                "file - they need the simulated years themselves. Use Simulation "
-                "> Run Simulation to compute the run again and get them back.",
-            ]
+        lines = [
+            "Read from a project file: the table and its percentiles are the "
+            "ones the run produced, kept as numbers, so they show without the "
+            "core library and without simulating anything.",
+            f"Sweep: every day of the year at {hours_label(self._hours)} "
+            f"({numbers['runs']} start date(s)), {numbers['years']} simulated "
+            f"year(s) each; prepared in {numbers['prepared_ms']} ms, simulated "
+            f"in {numbers['sweep_ms']} ms. Seed: {SEED}.",
+            f"Start: {self.start_label()}, timestep {numbers['step_minutes']} min",
+            f"Mode: {mode}",
+            "",
+        ]
+        if (self._restored or {}).get("monthly"):
+            lines.append(
+                "The monthly analysis comes back as the numbers the file kept - "
+                "every scope at the percentile it was saved with - so its table "
+                "and its three ramps show without the simulated years."
+            )
+        else:
+            lines.append(
+                "The monthly analysis needs the simulated years themselves, "
+                "which this file does not carry."
+            )
+        if (self._restored or {}).get("daily"):
+            lines.append(
+                "The daily graph comes back the same way: the six percentiles "
+                "(P25 - P90) of every point it was saved with are in the file, "
+                "for the project and for every operation, on all three metrics. "
+                "Another percentile of the monthly table still needs the years."
+            )
+        else:
+            lines.append(
+                "The daily graph needs the simulated years themselves, which "
+                "this file does not carry."
+            )
+        lines.append(
+            "Use Simulation > Run Simulation to compute the run again and get "
+            "them all back."
         )
+        return "\n".join(lines)
 
     def _update_actions(self) -> None:
         """Follow the table: grey the buttons out, refresh or close an open graph."""
         has_table = self._table is not None
         has_run = self._result is not None and self._inputs is not None
+        # The monthly frame answers from a run or from a file's own numbers, and
+        # the daily graph from a run or from a file's own curves: each control
+        # follows what it can actually show, so a reopened project keeps its
+        # export, its ramps and *Show graph* while another percentile waits.
+        has_monthly = self.has_monthly
+        has_daily = self.has_daily
         self.export_button.setEnabled(has_table)
         self.chart_button.setEnabled(has_table)
-        self.monthly_export_button.setEnabled(has_run)
-        self.daily_button.setEnabled(has_run)
+        self.monthly_export_button.setEnabled(has_monthly)
+        self.daily_button.setEnabled(has_daily)
         # The scope and the percentile act on the monthly analysis of that run.
         self.op_combo.setEnabled(self.op_combo.count() > 0)
         self.percentile_combo.setEnabled(has_run)
         # Each colour scale follows its own table: no table, nothing to shade and
         # nothing to describe.
         self.heat_check.setEnabled(has_table)
-        self.monthly_heat_check.setEnabled(has_run)
+        self.monthly_heat_check.setEnabled(has_monthly)
         self._paint_statistics_heat()
         self._paint_monthly_heat()
         # A run read from a file has one start - the one it was saved with - so
@@ -1342,7 +1521,7 @@ class DowntimeView(QWidget):
                 dialog.close()
         daily_dialog = self._daily_dialog
         if daily_dialog is not None and daily_dialog.isVisible():
-            if has_run:
+            if has_daily:
                 daily_dialog.refresh()
             else:
                 daily_dialog.close()
@@ -1514,8 +1693,14 @@ class DowntimeView(QWidget):
         the file cannot say something the screen does not. The core counts waiting
         time in timesteps, so both hindcast grids are given the length of a step:
         the headers say hours, and a 3-hourly record would otherwise report a third
-        of the wait it measured. ``None`` when there is no run to read.
+        of the wait it measured. A project file's own numbers answer first
+        (:meth:`_restored_monthly`), so a reopened project prints what it was saved
+        with - nothing is recomputed, and no core library is needed. ``None`` when
+        there is no run to read.
         """
+        stored = self._restored_monthly(scope, level)
+        if stored is not None:
+            return stored
         if self._result is None or self._inputs is None:
             return None
         hour = self.current_hour()
@@ -1556,11 +1741,38 @@ class DowntimeView(QWidget):
             for header, grid in grids.items()
         }
 
+    def _restored_monthly(self, scope, level) -> dict[str, np.ndarray] | None:
+        """The monthly numbers a project file carried - or ``None`` when they cannot answer.
+
+        A file keeps one percentile, the one on screen when it was written, and
+        every scope at it: so the scope picker keeps working after reopening,
+        while the percentile picker beside it waits for *Run Simulation*. The
+        stored grids belong to the table they were written for - twelve rows of
+        the resolution the file recorded - so a resolution the settings have
+        moved since is another table, not one to stretch them over.
+        """
+        block = (self._restored or {}).get("monthly")
+        if not block or float(level) != block["level"]:
+            return None
+        scopes = block["scopes"]
+        index = int(scope)
+        if not 0 <= index < len(scopes):
+            return None
+        points = self.points_per_month()
+        shape = (len(daily.month_points(points)), points)
+        if any(grid.shape != shape for grid in scopes[index].values()):
+            return None
+        return dict(scopes[index])
+
     def _fill_monthly(self, *_args) -> None:
         """Fill the monthly analysis of the scope and percentile on screen."""
         values = self.monthly_values(self.op_combo.currentIndex(), self.monthly_level())
         if values is None:
             self._clear_monthly()
+            # Nothing to export and nothing to shade: the frame greys its own two
+            # controls with it, which is what a stored resolution the settings have
+            # moved away from leaves behind.
+            self._update_actions()
             return
         self._monthly_grid = values
         self._layout_monthly()
@@ -1581,6 +1793,7 @@ class DowntimeView(QWidget):
                 row += 1
         self.monthly_table.resizeColumnsToContents()
         self._paint_monthly_heat()
+        self._update_actions()  # there are numbers now: its two controls may act
 
     def _clear_monthly(self) -> None:
         """Empty the monthly analysis, keeping its points and the headers.
@@ -1711,10 +1924,20 @@ class DowntimeView(QWidget):
         The entries are the scope combo's, in its order: index 0 is
         :data:`~app.analysis.daily.PROJECT_LABEL` and index ``k`` is task ``k``.
         Empty until a plan is set, which is also when the graph has nothing to say.
+
+        A run in memory names the operations it prepared; a run read from a
+        project file prepared nothing, so its scopes are the monthly picker's
+        entries - the plan's own operations, which is what the file's curves were
+        written under.
         """
-        if self._inputs is None:
-            return []
-        return [daily.PROJECT_LABEL] + list(self._inputs.names)
+        if self._inputs is not None:
+            return [daily.PROJECT_LABEL] + list(self._inputs.names)
+        if self._restored is not None:
+            return [
+                self.op_combo.itemText(index)
+                for index in range(self.op_combo.count())
+            ]
+        return []
 
     def daily_curves(
         self, metric: str, scope: int = 0
@@ -1732,11 +1955,18 @@ class DowntimeView(QWidget):
         (:meth:`points_per_month`, 1 ... 20 days a month), so the graph and the
         table above it describe one and the same set of days.
 
+        A project file's own curves answer first (:meth:`_restored_daily`), so a
+        reopened project draws what it was saved with - every scope, all three
+        metrics - and nothing is recomputed.
+
         ``None`` when there is nothing to draw - no run, or a metric the record
         cannot supply because no series is loaded.
         """
         if metric not in daily.METRICS:
             return None
+        stored = self._restored_daily(scope, metric)
+        if stored is not None:
+            return stored
         if self._inputs is None or self._result is None:
             return None
         scope = int(scope)
@@ -1782,6 +2012,30 @@ class DowntimeView(QWidget):
             source,
             points_per_month=self.points_per_month(),
         )
+
+    def _restored_daily(self, scope, metric) -> daily.DailyCurves | None:
+        """The daily curves a project file carried - or ``None`` when they cannot answer.
+
+        A file keeps six percentiles of every point for the whole project and for
+        each operation, on all three metrics, at the resolution on screen when it
+        was written. Curves written for another resolution are another graph, not
+        one to stretch them over - the same rule the monthly numbers follow, since
+        both are drawn on the days of :func:`~app.analysis.daily.month_points`.
+
+        ``None`` for a file that kept none, for a scope past the last one it kept,
+        and for a metric it never carried: the graph then has nothing to draw and
+        *Show graph* stays grey until a run.
+        """
+        block = (self._restored or {}).get("daily")
+        if not block or not isinstance(metric, str):
+            return None
+        index = int(scope)
+        if not 0 <= index < len(block):
+            return None
+        curves = block[index].get(metric)
+        if curves is None or curves.points_per_month != self.points_per_month():
+            return None
+        return curves
 
     # -- exporting and plotting ---------------------------------------------
 
@@ -1917,8 +2171,13 @@ class DowntimeView(QWidget):
         return target
 
     def _show_daily_chart(self) -> DailyChartDialog | None:
-        """Open the daily graph (one instance, kept in step with the run)."""
-        if self._result is None or self._inputs is None or self._analysed_series() is None:
+        """Open the daily graph (one instance, kept in step with the run).
+
+        A run in memory draws from its ``(day, year)`` grids, and a project file's
+        own curves draw the same picture without them: both are what
+        :attr:`has_daily` says.
+        """
+        if not self.has_daily:
             return None
         if self._daily_dialog is None:
             # Parented to the tab, so closing the window closes the graph with it.
@@ -1971,6 +2230,123 @@ def _number_text(value) -> str:
     """
     number = float(value)
     return f"{number:.2f}" if np.isfinite(number) else ""
+
+
+def _grid_to_json(grid) -> list[list[float | None]]:
+    """A monthly grid as plain JSON rows: a point no year answered is ``null``.
+
+    ``NaN`` is not a number of JSON - ``json.dumps`` would write a bare ``NaN``,
+    which a strict reader refuses - and it is also how a point no simulated year
+    answered is spelled here, so both are written as ``null`` and read back as
+    ``NaN`` by :func:`_scopes_from_json`. Everything else is the float the table
+    and the export were computed from, digit for digit.
+    """
+    values = np.asarray(grid, dtype=float)
+    return [
+        [float(cell) if np.isfinite(cell) else None for cell in row] for row in values
+    ]
+
+
+def _scopes_from_json(entry, points: int) -> dict[str, np.ndarray] | None:
+    """One scope of a stored monthly analysis, or ``None`` if it is not what it says.
+
+    The block holds one twelve-row grid per column of the table, each row
+    ``points`` numbers long - the resolution the file recorded - and ``None``
+    where no year answered a point. Anything else (a missing column, a short row,
+    a string where a number belongs) makes the whole scope unusable rather than
+    half-drawn: a table with a column missing would print nothing in its place.
+    """
+    if not isinstance(entry, dict):
+        return None
+    months = len(daily.month_points(points))
+    grids = {}
+    for header in MONTHLY_HEADERS[1:]:
+        rows = entry.get(header)
+        if not isinstance(rows, list) or len(rows) != months:
+            return None
+        values = np.full((months, points), np.nan)
+        for row, cells in enumerate(rows):
+            if not isinstance(cells, list) or len(cells) != points:
+                return None
+            for column, cell in enumerate(cells):
+                if cell is None:
+                    continue
+                try:
+                    values[row, column] = float(cell)
+                except (TypeError, ValueError):
+                    return None
+        grids[header] = values
+    return grids
+
+
+def _restored_monthly_block(block, points: int) -> dict | None:
+    """Read the ``monthly`` block of a project file; ``None`` when it cannot be used.
+
+    The block is ``{"level", "scope", "scopes"}``: the percentile the frame
+    reported (one of the six, since that is what the picker offers), the scope it
+    showed, and one entry per entry of the scope picker, each the three columns of
+    the table (:meth:`~app.views.downtime_view.DowntimeView._monthly_state`).
+
+    A block that says anything else is dropped rather than half-read, and dropped
+    *silently*: the run it sits in is the table above it, which is worth more than
+    the frame beside it, so the tab falls back to the empty monthly analysis
+    instead of refusing a whole project over a damaged column.
+    """
+    if not isinstance(block, dict):
+        return None
+    try:
+        level = float(block["level"])
+        scope = int(block.get("scope", 0))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if level not in daily.DAILY_PERCENTILES:
+        return None
+    entries = block.get("scopes")
+    if not isinstance(entries, list) or not entries:
+        return None
+    scopes = []
+    for entry in entries:
+        grids = _scopes_from_json(entry, points)
+        if grids is None:
+            return None
+        scopes.append(grids)
+    return {
+        "level": level,
+        "scope": min(max(scope, 0), len(scopes) - 1),
+        "scopes": scopes,
+    }
+
+
+def _restored_daily_block(block) -> list[dict] | None:
+    """Read the ``daily`` block of a project file; ``None`` when it cannot be used.
+
+    The block is one entry per entry of the scope picker, each a mapping of the
+    three metrics to the curves
+    :meth:`~app.analysis.daily.DailyCurves.to_dict` wrote for that scope: the six
+    percentiles of every point of the resolution the file recorded.
+
+    An entry that cannot be read keeps its place and is left empty, rather than
+    dropped: the block is read by the scope picker's index, so a damaged task must
+    cost that task's curves and not hand its neighbour's curves to its slot. A
+    block without a single readable entry is no block at all. Either way the cost
+    is the graph alone - the table above it, the monthly frame and the project
+    itself are untouched - because a file's *Show graph* is worth less than what
+    it is a view of.
+    """
+    if not isinstance(block, list):
+        return None
+    entries = []
+    for entry in block:
+        curves = {}
+        if isinstance(entry, dict):
+            for metric in daily.METRICS:
+                try:
+                    curves[metric] = daily.DailyCurves.from_dict(entry[metric])
+                except (KeyError, TypeError, ValueError):
+                    curves = {}
+                    break
+        entries.append(curves)
+    return entries if any(entries) else None
 
 
 def _slug(text: str) -> str:

@@ -11,7 +11,9 @@ case.mopr
   version, app, saved   what wrote the file, and when
   metocean              the canonical frame as CSV text, with its provenance
   sequence              TaskSequence.to_dict(), versioned on its own
-  downtime              the run's controls, ECDF rows and percentiles, or null
+  downtime              the run's controls, ECDF rows, percentiles, the
+                        numbers of the monthly analysis and the six curves of
+                        the daily graph, or null
 ```
 
 Plain JSON with the record embedded as CSV: no new dependency, and a file one can
@@ -25,10 +27,16 @@ The downtime block is opaque here: it is whatever
 :meth:`~app.views.downtime_view.DowntimeView.run_state` produced - the controls,
 the rows of every curve and the reported percentiles, so a reopened file shows
 the same table even without the core library, while the controls are what one
-press of *Run* needs to reproduce it (decision (c)). A project saved before
-anything was run carries ``null`` there, and one saved without metocean data (or
-without a plan) carries ``null`` for those blocks too: the file is a snapshot of
-the session, not a validated model.
+press of *Run* needs to reproduce it (decision (c)). Beside those rows it carries
+the **monthly analysis** as the numbers of its own table: the three columns of
+every scope at the percentile on screen, because the numbers are drawn from the
+simulated years themselves, which no file could carry. That table comes back
+whole - rows, export and colour scales - and so does the **daily graph**, as the
+six percentiles of every one of its points for the project and for every
+operation; only another percentile of the table needs the years. A project saved
+before anything was run carries ``null`` there, and one saved without metocean
+data (or without a plan) carries ``null`` for those blocks too: the file is a
+snapshot of the session, not a validated model.
 
 Only those blocks are written - no cached frames, no Qt state.
 """
@@ -76,7 +84,7 @@ class Project:
     series: MetoceanSeries | None = None
     #: The task plan on screen, or ``None`` for a project with no plan yet.
     sequence: TaskSequence | None = None
-    #: The downtime controls, rows and percentiles, as written to the file.
+    #: The downtime controls, rows, percentiles and monthly numbers, as written.
     downtime: dict | None = None
     #: What the record went through besides being read ("gaps filled", ...).
     data_notes: list[str] = field(default_factory=list)

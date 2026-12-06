@@ -25,6 +25,10 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   `removeAxis()` deletes it (so the plot area does not jump and `choose_log_floor()` stays
   data-driven); the **x grid is the range step**, labels thinned and re-fitted on resize; the **legend
   is a row of check boxes** (`QLegend` holds no controls), re-checked in `showEvent`.
+- **A graph window redraws from the tab, never from its own copy**: `DailyChartDialog.refresh()` asks
+  `DowntimeView.daily_curves(metric, scope)`, which answers from the stored `DailyCurves` of a
+  reopened project before it touches a grid - so both combos are lookups, and `daily_scopes()` falls
+  back to the monthly picker's entries when a restored run prepared no inputs.
 
 ## Gantt widget
 
@@ -70,7 +74,12 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   measured ~1800 px. Neither picker simulates anything: `op_combo.currentIndexChanged` /
   `percentile_combo.currentIndexChanged` both land on `_fill_monthly`, which re-reads
   `monthly_values()`. The rows are rebuilt to `12 * points per month` even with nothing run, so the
-  table always says which points it would report.
+  table always says which points it would report. **A reopened project fills that frame from the
+  file**: `monthly_values()` answers from `_restored` first, `has_monthly` (a run *or* stored numbers)
+  gates its export and colour scale, and `has_daily` (a run *or* the six curves a file kept) gates
+  *Show graph* - only the percentile picker still waits for a run, one press of *Run Simulation*
+  bringing it back. `_fill_monthly()` ends in `_update_actions()`, so a frame that went blank greys
+  its own controls instead of leaving them live.
 - **A narrow table wraps its headings over two lines**: `views/downtime_view.py` keeps
   `DOWNTIME_HEADER_LABELS` / `MONTHLY_HEADER_LABELS` beside the other display constants - the
   `analysis/linked.py` tuples broken at a word boundary (`"Downtime\n(h)"`) - because Qt wraps a

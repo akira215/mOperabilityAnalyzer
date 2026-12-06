@@ -25,7 +25,9 @@ showing - and both go through the tab (:meth:`app.views.downtime_view
 DowntimeView.daily_curves`), which owns the runs and the hindcast. *Metric* picks
 the model's downtime or one of the record's own two diagnostics, and *Scope*
 picks one task or the whole project; changing either redraws, and nothing is
-simulated again.
+simulated again. A reopened project answers the same two combos from the curves
+its file kept: the window draws the picture it was saved with, six percentiles and
+all, without the simulated years.
 """
 from __future__ import annotations
 

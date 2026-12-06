@@ -121,13 +121,23 @@ Layered, with the heavy computation isolated from the UI:
   equal parts and takes the first day of each (`1 + part * length // n`), `points_of_year(n)`,
   `daily.monthly_points(grid, level, n)` and `daily_curves(..., points_per_month=n)` all read those
   same days, and `DowntimeView.monthly_values(scope, level)` is the one place the monthly table and
-  its export come from. The sweep still computes every day, so `staleness._setting_changes`
-  deliberately **ignores** it (no amber strip, no re-run) while `set_settings` re-reads the table;
-  the value rides in the `.mopr` block with a `.get` + clamp, so no `PROJECT_VERSION` bump.
+  its export come from - the run's grid, or the numbers a `.mopr` kept (`_restored_monthly`, matched
+  on scope, percentile **and** resolution, since stored grids belong to the table they were written
+  for). The daily graph reads the same rule: `daily_curves(metric, scope)` answers from
+  `_restored_daily` - a `DailyCurves` a file kept, matched on scope, metric and resolution - before it
+  touches a grid, so *Show graph* opens on a reopened project. The sweep still computes every day, so
+  `staleness._setting_changes` deliberately **ignores** it (no amber strip, no re-run) while
+  `set_settings` re-reads the table; the value rides in the `.mopr` block with a `.get` + clamp, so no
+  `PROJECT_VERSION` bump.
 - **A session is one document, and only the window knows all three tabs**: `MainWindow.project()`
   gathers (`import_view.series`, `activity_view.sequence`, `downtime_view.run_state()`, `data_notes()`)
-  and `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`); the
-  file carries no cache, and a bad version is refused by name.
+  and `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`);
+  the file carries no cache, no view state (no colour scale), and a bad version is refused by name.
+  The downtime block is opaque to `models/project.py`: `run_state()` also writes the **monthly
+  analysis as its own numbers** (`_monthly_state`: `{level, scope, scopes}`, `NaN` -> `null`) and the
+  **daily graph as its six curves** (`_daily_state`: one entry per scope, three metrics each), so
+  `has_monthly` - not `has_run` - decides whether that frame's export and colour scale are live, and
+  `has_daily` whether *Show graph* is.
 - **The toolbar and the menu bar draw their pictures in code**: `views/icons.py` is the only icon
   source (no `QStyle.standardIcon`, no `QIcon.fromTheme`, no bundled set), one `QPainter` drawing per
   glyph on a 32-unit grid rendered per `ICON_SIZES` at DPR 1 and 2 in **Normal and Disabled** - the
