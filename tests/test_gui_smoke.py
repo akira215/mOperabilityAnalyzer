@@ -116,9 +116,9 @@ from app.views.hstp_table_model import (
 from app.views.hstp_view import HsTpHeader, TotalRuleDelegate
 from app.views.licence_dialog import LicenceDialog
 from app.views.main_window import MainWindow
+from app.views.remove_above_dialog import RemoveAboveDialog
 from app.views.sequence_model import GRID_COLUMN
 from app.views.task_detail import HsTpDialog
-
 
 
 @pytest.fixture(scope="module")
@@ -650,6 +650,59 @@ def test_import_delete_from_row_number_column(qapp, tmp_path):
     view._delete_selected_rows()
     assert view.preview_model.rowCount() == 1
     assert "2 row(s) deleted" in view.status_label.text()
+    window.close()
+
+
+def test_import_column_statistics_follow_the_selected_column(qapp, tmp_path):
+    """Clicking a cell or a heading summarises that column beside the preview."""
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(_write_two_wave_columns(tmp_path)))
+    view._load()
+    qapp.processEvents()
+
+    # Nothing is selected yet, so the panel keeps out of the way.
+    assert view.stats_group.isVisibleTo(view) is False
+    assert view.stats_name_label.text() == ""
+
+    # A heading click picks its column: name + unit, then the four numbers.
+    view.preview.horizontalHeader().sectionClicked.emit(1)
+    assert view.stats_group.isVisibleTo(view) is True
+    assert view.stats_name_label.text() == "Hs (m)"
+    assert view.stats_value_labels["maximum"].text() == "1.40"
+    assert view.stats_value_labels["minimum"].text() == "1.00"
+    assert view.stats_value_labels["mean"].text() == "1.20"
+    assert view.stats_value_labels["std"].text() == f"{np.std([1.0, 1.2, 1.4]):.2f}"
+
+    # A click on a cell in another column moves the panel with it.
+    view.preview.clicked.emit(view.preview_model.index(0, 2))
+    assert view.stats_name_label.text() == "Tp (s)"
+    assert view.stats_value_labels["maximum"].text() == "7.00"
+    assert view.stats_value_labels["minimum"].text() == "6.00"
+    assert view.stats_value_labels["mean"].text() == "6.50"
+    assert view.stats_value_labels["std"].text() == f"{np.std([6.0, 6.5, 7.0]):.2f}"
+
+    # The time axis has a name but no numbers: a date is not a measured quantity.
+    view.preview.horizontalHeader().sectionClicked.emit(0)
+    assert view.stats_name_label.text() == "Timestamp"
+    assert [
+        view.stats_value_labels[key].text() for key, _caption in view._STAT_ROWS
+    ] == ["-", "-", "-", "-"]
+
+    # The numbers follow the record on screen: binding another source column
+    # refreshes them without a new selection.
+    view.preview.horizontalHeader().sectionClicked.emit(1)
+    view.column_combos["hs"].setCurrentText("Hm0")
+    assert view.stats_name_label.text() == "Hs (m)"  # same quantity, new source
+    assert view.stats_value_labels["maximum"].text() == "9.90"
+    assert view.stats_value_labels["mean"].text() == "9.47"
+    # The source column is a tooltip, the name stays the quantity and its unit.
+    assert view.stats_name_label.toolTip() == "Hs (m) [Hm0]"
+
+    # Nothing on screen: the panel is gone with the record.
+    view.set_series(None)
+    assert view.stats_group.isVisibleTo(view) is False
+    assert view.stats_name_label.text() == ""
     window.close()
 
 
@@ -4835,7 +4888,7 @@ def test_the_edit_frame_stands_beside_the_column_mapping(qapp):
     edits = view.edit_group.geometry()
 
     # Side by side on one row: the mapping keeps the width (a form against a column
-    # of three buttons) and the edit frame stands at its right, sharing its height.
+    # of four buttons) and the edit frame stands at its right, sharing its height.
     assert edits.left() >= mapping.right()
     assert edits.top() == mapping.top()
     assert edits.bottom() == mapping.bottom()
@@ -4846,6 +4899,7 @@ def test_the_edit_frame_stands_beside_the_column_mapping(qapp):
         view.fill_button,
         view.resample_button,
         view.remove_negatives_button,
+        view.remove_above_button,
     ]
     tops = [button.geometry().top() for button in buttons]
     assert tops == sorted(tops)
@@ -4857,21 +4911,24 @@ def test_the_edit_frame_stands_beside_the_column_mapping(qapp):
 
 
 def test_the_import_edits_sit_in_one_frame_named_edit(qapp, tmp_path):
-    """*Fill gaps*, *Resample to 1 h* and *Remove Negatives* share the *Edit* frame."""
+    """The two switches and the two deletions share the *Edit* frame."""
     window = MainWindow()
     view = window.import_view
     frame = view.fill_button.parent()
     assert isinstance(frame, QGroupBox)
     assert frame is view.edit_group
     assert frame.title() == "Edit"
-    # One frame, three buttons, in the order a record is prepared in.
+    # One frame, four buttons, in the order a record is prepared in.
     assert [button.text() for button in frame.findChildren(QPushButton)] == [
         "Fill gaps",
         "Resample to 1 h",
         "Remove Negatives",
+        "Remove above",
     ]
     assert view.remove_negatives_button.toolTip() == view.REMOVE_NEGATIVES_HINT
     assert view.remove_negatives_button.isEnabled() is False  # nothing loaded yet
+    assert view.remove_above_button.toolTip() == view.REMOVE_ABOVE_HINT
+    assert view.remove_above_button.isEnabled() is False  # nothing to cut yet
 
     csv = _negatives_csv(tmp_path, hs_rows=(2,), wind_rows=(4,))
     view.path_edit.setText(str(csv))
@@ -4879,6 +4936,10 @@ def test_the_import_edits_sit_in_one_frame_named_edit(qapp, tmp_path):
 
     assert view.remove_negatives_button.isEnabled() is True
     assert view.remove_negatives_button.toolTip() == view.REMOVE_NEGATIVES_HINT
+    # *Remove above* has something to compare a value with as soon as a record is on
+    # screen: which quantity and which value is asked for after the press.
+    assert view.remove_above_button.isEnabled() is True
+    assert view.remove_above_button.toolTip() == view.REMOVE_ABOVE_HINT
     window.close()
 
 
@@ -4909,17 +4970,53 @@ def test_remove_negatives_deletes_every_row_that_holds_one(qapp, tmp_path):
     # The file on disk is untouched: only the preview was edited.
     assert len(pd.read_csv(csv)) == 6
 
-    # A second press finds nothing below zero and says so.
-    view.remove_negatives_button.click()
+    # A second press finds nothing below zero and says so - and the button itself has
+    # gone grey, with the reason in its tooltip: there is nothing left to clean.
+    assert view.remove_negatives_button.isEnabled() is False
+    assert view.remove_negatives_button.toolTip() == (
+        "This record holds no value below zero in Hs, Tp, wind speed or current, "
+        "so there is nothing to remove.\n\n" + view.REMOVE_NEGATIVES_HINT
+    )
+
+    view._on_remove_negatives_clicked()  # what a disabled button cannot deliver
 
     assert view.status_label.text() == (
         "No sample holds a negative value: nothing was deleted."
     )
     assert view.preview_model.rowCount() == 3
 
-    # A context-menu restore is the way back, like any other deletion.
+    # A context-menu restore is the way back, like any other deletion - and the
+    # button is live again once a row below zero is back on the record.
     view._restore_deleted_rows()
     assert view.preview_model.rowCount() == 6
+    assert view.remove_negatives_button.isEnabled() is True
+    assert view.remove_negatives_button.toolTip() == view.REMOVE_NEGATIVES_HINT
+    window.close()
+
+
+def test_remove_negatives_is_greyed_when_no_value_is_below_zero(qapp, tmp_path):
+    """Nothing below zero is nothing to delete: the button waits and says why."""
+    csv = _negatives_csv(tmp_path, hs_rows=(), wind_rows=(), name="clean.csv")
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.preview_model.rowCount() == 6
+    assert not view.series.negative_mask().any()
+    assert view.remove_negatives_button.isEnabled() is False
+    assert view.remove_negatives_button.toolTip() == (
+        "This record holds no value below zero in Hs, Tp, wind speed or current, "
+        "so there is nothing to remove.\n\n" + view.REMOVE_NEGATIVES_HINT
+    )
+
+    view._on_remove_negatives_clicked()  # what a disabled button cannot deliver
+
+    assert view.status_label.text() == (
+        "No sample holds a negative value: nothing was deleted."
+    )
+    assert view.preview_model.rowCount() == 6
+    assert not view._excluded_rows
     window.close()
 
 
@@ -4972,6 +5069,162 @@ def test_an_all_negative_record_keeps_one_sample(qapp, tmp_path):
         "nothing was deleted."
     )
     assert view.preview_model.rowCount() == 3
+    assert not view._excluded_rows
+    window.close()
+
+
+# -- the other deletion: *Remove above* a value the user picks ----------------
+def _sentinel_csv(path, hs_rows=(1,), name="sentinel.csv", count=6):
+    """Record of ``count`` hourly samples whose Hs climbs - with a 99 m where the
+    hindcast has no measurement (``hs_rows``), which is what *Remove above* is for."""
+    hs = [1.0 + 0.1 * row for row in range(count)]
+    for row in hs_rows:
+        hs[row] = 99.0
+    csv = path / name
+    pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2020-01-01", periods=count, freq="h"),
+            "Hs": hs,
+            "Tp": [6.0 + 0.1 * row for row in range(count)],
+            "Windspeed": [5.0 + 0.1 * row for row in range(count)],
+        }
+    ).to_csv(csv, index=False)
+    return csv
+
+
+def test_the_remove_above_dialog_counts_and_gates_the_deletion(qapp):
+    """The dialog reads a quantity and a value, and says what the answer would drop."""
+    series = MetoceanSeries(
+        timestamps=pd.date_range("2020-01-01", periods=4, freq="h"),
+        hs=np.array([1.0, 2.0, 2.5, 3.0]),
+        tp=np.array([6.0, 7.0, 8.0, 6.5]),
+        wind_speed=None,
+    )
+    dialog = RemoveAboveDialog(series)
+
+    # Only the record's own quantities are offered, in the tab's order, and the value
+    # carries the unit of the chosen one.
+    assert [
+        dialog.field_combo.itemData(index)
+        for index in range(dialog.field_combo.count())
+    ] == ["hs", "tp"]
+    assert dialog.field_combo.currentText() == "Hs - wave height (m)"
+    assert dialog.value_spin.suffix() == " m"
+
+    # At 0 every sample is at or above the value: an accepted *OK* would empty the
+    # record, so the button waits and the line under it says why.
+    assert dialog.value_spin.value() == 0.0
+    assert dialog.ok_button.isEnabled() is False
+    assert dialog.info_label.text() == (
+        "Every sample holds Hs at or above 0 m - at least one sample must remain."
+    )
+    assert dialog.choice() is None
+
+    # A value between the samples counts the rows it would delete (the one sitting on
+    # it included).
+    dialog.value_spin.setValue(2.0)
+    assert dialog.ok_button.isEnabled() is True
+    assert dialog.info_label.text() == (
+        "3 of 4 row(s) hold Hs at or above 2 m and would be deleted."
+    )
+    assert dialog.choice() == ("hs", 2.0)
+
+    # A value no sample reaches deletes nothing, so it is refused just the same.
+    dialog.value_spin.setValue(99.0)
+    assert dialog.ok_button.isEnabled() is False
+    assert dialog.info_label.text() == (
+        "No sample holds Hs at or above 99 m, so there is nothing to remove."
+    )
+    assert dialog.choice() is None
+
+    # The unit follows the quantity, and the count follows the unit.
+    dialog.field_combo.setCurrentIndex(1)
+    assert dialog.value_spin.suffix() == " s"
+    dialog.value_spin.setValue(8.0)
+    assert dialog.info_label.text() == (
+        "1 of 4 row(s) hold Tp at or above 8 s and would be deleted."
+    )
+    assert dialog.choice() == ("tp", 8.0)
+    dialog.deleteLater()
+
+
+def test_remove_above_deletes_every_row_at_or_above_the_value(
+    qapp, tmp_path, monkeypatch
+):
+    """One choice drops its rows - the sentinels - and leaves the file alone."""
+    csv = _sentinel_csv(tmp_path, hs_rows=(1, 4))
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    assert view.preview_model.rowCount() == 6
+    assert view.remove_above_button.isEnabled() is True
+    assert view.remove_above_button.toolTip() == view.REMOVE_ABOVE_HINT
+
+    def accept(dialog):
+        """Answer the dialog the way a user would: Hs, 99 m, *OK*."""
+        dialog.field_combo.setCurrentIndex(dialog.field_combo.findData("hs"))
+        dialog.value_spin.setValue(99.0)
+        assert dialog.ok_button.isEnabled() is True
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(RemoveAboveDialog, "exec", accept)
+    view.remove_above_button.click()
+
+    # Both sentinels are gone and the four measured samples are untouched.
+    assert view.preview_model.rowCount() == 4
+    assert "2 row(s) deleted" in view.status_label.text()
+    assert len(view.series) == 4
+    assert float(view.series.hs.max()) < 99.0
+    # The file on disk is untouched: only the preview was edited.
+    assert len(pd.read_csv(csv)) == 6
+
+    # A context-menu restore is the way back, like any other deletion.
+    view._restore_deleted_rows()
+    assert view.preview_model.rowCount() == 6
+    window.close()
+
+
+def test_a_cancelled_remove_above_deletes_nothing(qapp, tmp_path, monkeypatch):
+    """*Cancel* is not a choice: no row is dropped and nothing is recorded."""
+    csv = _sentinel_csv(tmp_path)
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    monkeypatch.setattr(
+        RemoveAboveDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected
+    )
+    view.remove_above_button.click()
+
+    assert view.preview_model.rowCount() == 6
+    assert not view._excluded_rows
+    assert not view.data_notes()  # nothing deleted, so nothing to report
+    window.close()
+
+
+def test_remove_above_needs_the_measured_record(qapp, tmp_path):
+    """An interpolated hour is not a sample of the file, so it cannot be dropped."""
+    csv = _sentinel_csv(tmp_path, name="coarse.csv")
+    window = MainWindow()
+    view = window.import_view
+    view.path_edit.setText(str(csv))
+    view._load()
+
+    view._hourly = True  # what *Resample to 1 h* turns on, without interpolating
+    view._update_series_actions()
+
+    assert view.remove_above_button.isEnabled() is False
+    assert view.remove_above_button.toolTip() == (
+        "The 1 h grid is interpolated: press *Use original record* to delete "
+        "samples of the file itself.\n\n" + view.REMOVE_ABOVE_HINT
+    )
+
+    view._on_remove_above_clicked()  # what a disabled button cannot deliver
+
+    assert view.status_label.text().startswith("The 1 h grid is interpolated")
     assert not view._excluded_rows
     window.close()
 
