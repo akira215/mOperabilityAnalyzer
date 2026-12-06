@@ -26,8 +26,10 @@
   `links`) and `TaskSequence` (four relation kinds, cycle refusal, JSON at `SEQUENCE_VERSION = 1`).
 - **Analysis** (`analysis/`) - `workable_mask`, `combine_limits`, `linked` (`linked_inputs`,
   `chain_operations` / `operation_names`, `unsupported_links` / `unsupported_couplings`, `start_step`,
-  `year_days` / `sweep_hours` / `sweep_starts` / `downtime_table` / `downtime_frame` / `monthly_frame`),
-  `daily` (the `(day, year)` grids, `waiting_steps`, `month_ticks`, `daily_curves` -> P25 - P90) and
+  `year_days` / `sweep_hours` / `sweep_starts` / `downtime_table` / `downtime_frame` / `monthly_frame`
+  (12 x `points_per_month` rows under `MONTHLY_HEADERS`),
+  `daily` (the `(day, year)` grids, `waiting_steps`, `month_ticks`, `month_points` / `points_of_year` /
+  `monthly_points`, `daily_curves` -> P25 - P90) and
   the reference `estimate_markov`, `monthly_exceedance`, `hs_tp_table`, `planned_schedule`.
 - **Checks against the thesis** (`tools/`) - printing their reasoning and exiting 0:
   `check_case_study_ch6.py` / `_ch7.py`, `check_downtime_against_record.py`, `merge_noaa_hindcast.py`.
@@ -54,16 +56,22 @@
     the scale runs from *fit* to **10 h across the chart**; `_view_start` moves under a scroll bar,
     `Shift` + wheel, `reveal()`, `Ctrl` + wheel, the **Zoom** frame and `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
   - **Downtime (tab 5)**: the linked model over the whole sequence, run from the **Simulation**
-    menu - **Simulation Settings...** holds the simulated years, the timestep, *Linked* and the
-    **simulations a day (1 - 24)**, and **Run Simulation** sweeps every day of the year at those
-    evenly spaced hours, one cached run per `(month, day, hour)`, so the calendar and the hour combo
+    menu - **Simulation Settings...** holds the simulated years, the timestep, *Linked*, the
+    **simulations a day (1 - 24)** and the **points a month (1 - 20)** of the analysis, and **Run
+    Simulation** sweeps every day of the year at those evenly spaced hours, one cached run per
+    `(month, day, hour)`, so the calendar and the hour combo
     offer only what was computed. The tab carries a curve picker (**one per operation**, so a parallel
     group is one curve), the table with its 95 % DKW band and bold P50 / P80 / P90 rows, the summary,
-    the monthly diagnostics, named refusals, a coupled pair logged as one joint chain, censored years
-    counted, *Export table as...* and *Show graph* (`DowntimeChartDialog`, which writes back); the
-    monthly frame has the same pair (`monthly_frame`, `DailyChartDialog` - six P25 - P90 curves).
+    named refusals, a coupled pair logged as one joint chain, censored years counted,
+    *Export table as...* and *Show graph* (`DowntimeChartDialog`, which writes back).
     **A run outlives its inputs**: an amber strip above the table names what moved since it was
     computed (settings, record, plan - `analysis/staleness.py`) and carries its own *Run Simulation*.
+  - **Monthly Analysis (below tab 5's table)**: *Scope* (whole project first, then one operation) and
+    *Percentile* (P25 - P90, P50 default) pick a `(12, points)` grid of one day per equal part of a
+    month - downtime from the sweep, window waiting and workability (in percent) from the hindcast -
+    with `12 x points_per_month` rows (`monthly_frame` -> `monthly_<scope>.csv`), and *Show graph*
+    opens `DailyChartDialog` on the same points (six P25 - P90 curves). Both are lookups into the run
+    in memory; the points a month ride along in the `.mopr` block and never mark a run stale.
 - **Heat map palettes** (`views/heat.py`, `views/heatmap_colors_dialog.py`) - **Settings > Heatmap...**
   offers 7 **sequential** (Ocean keeps `#1f77b4`) and 6 **diverging** scales, listed as the gradient each
   draws; *OK* recolours both tables and legends (backgrounds only), *Cancel* changes nothing; session state.
@@ -91,9 +99,10 @@
   PyInstaller -> the bundle's own `--selftest` as a gate -> zip / tar.gz -> `SHA256SUMS.txt`), the two
   build scripts and a Linux `install.sh`; CI builds `windows-latest` / `ubuntu-22.04` / `macos-15-intel`
   (Intel-only) and publishes **v0.1.0** idempotently; `--version` / `--selftest` need no Qt.
-- **Tests** (`tests/`) - **475 passed, 0 skipped** (~9 s): the models and their refusals, both analyses,
+- **Tests** (`tests/`) - **479 passed, 0 skipped** (~10 s): the models and their refusals, both analyses,
   the linked model (equation 6.1 by hand, figures 6.6 / 6.10, **§6.4.3's coupled pair** and **§6.4.4
-  type 1's group** counted by hand, determinism), the daily grids, the project document, the
+  type 1's group** counted by hand, determinism), the daily grids and the points a month, the project
+  document, the
   remembered state (paths on three platforms, defaults on any error, geometry / palette / folder round
   trip), the bridge against the real DLL, the gap filler, the tables / exports, the charts, every tab,
   the menu glyphs.
@@ -113,13 +122,13 @@
 
 ## Current Status
 
-- **The Simulation menu owns the run**: *Simulation Settings...* edits the years, step, linked mode
-  and runs a day with help on every field; *Run Simulation* sweeps them (enabled only with a record
-  and a plan) and brings tab 5 forward. The tab carries none of those four controls, and the old
-  runs-a-day dialog (`views/sweep_dialog.py`) is gone.
+- **The Simulation menu owns the run**: *Simulation Settings...* edits the years, step, linked mode,
+  runs a day and points a month with help on every field; *Run Simulation* sweeps them (enabled only
+  with a record and a plan) and brings tab 5 forward. The tab carries none of those controls, and the
+  old runs-a-day dialog (`views/sweep_dialog.py`) is gone.
 - **The linked model is the only core** and the five tabs all work: import, exceedance, Hs / Tp,
   activities, downtime. The old `run_simulation` core and the Results tab were deleted.
-- `python -m pytest tests -q` -> **475 passed, 0 skipped** (~9 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **479 passed, 0 skipped** (~10 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.1.0 is published** on GitHub with all three archives and `SHA256SUMS.txt` (`windows-x64`

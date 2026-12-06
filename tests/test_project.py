@@ -93,6 +93,7 @@ def _run(table: DowntimeTable) -> dict:
         "linked": True,
         "seed": 12345,
         "curve": 1,
+        "points_per_month": 4,
         "hours": [0, 12],
         "runs": 2,
         "n_ops": 2,
@@ -288,6 +289,9 @@ def test_the_window_writes_and_reads_the_whole_session(qapp, tmp_path):
     assert written["start"] == {"month": 1, "day": 2, "hour": 12}
     assert written["hours"] == [0, 12]
     assert written["curve"] == 1
+    # The analysis's resolution travels with the run, and comes back with it.
+    assert written["points_per_month"] == 4
+    assert view.settings.points_per_month == 4
     assert len(written["curves"]) == 2
     window.close()
     opened.close()

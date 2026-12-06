@@ -42,14 +42,19 @@ difference (:mod:`app.analysis.staleness`) and offers the one button that ends i
 *Run Simulation*. Until then the combos keep the run's own operations, because
 they are the columns of that table.
 
-The monthly frame below the table carries the same pair of buttons. *Export table
-as...* writes its twelve rows (:func:`~app.analysis.linked.monthly_frame`), and
-*Show graph* opens the **daily** graph (:mod:`app.views.daily_chart`): one point
-per day of the year, six curves for P25 ... P90, of the model's downtime or of the
-hindcast's own waiting time and workability, for one task or the whole project
-(:meth:`DowntimeView.daily_curves`). They need a run rather than a table, and the
-daily window follows the tab the same way - redrawn by another hour, closed when
-the run goes.
+The **Monthly Analysis** below the table asks a finer question in the same breath:
+not *what does the year look like* but *what does one point of a month look like*.
+The month is cut into as many equal parts as the settings say (*points per month*,
+1 to 20), the first day of each part stands for it, and every row reports that
+day at the chosen percentile - the downtime of the model, and the window waiting
+time and workability of the hindcast - for the whole project or for one
+operation. It is the same run either way: the sweep computes every day, so the
+scope, the percentile and the points a month are lookups, never a simulation.
+*Export table as...* writes the rows on screen (:func:`~app.analysis.linked.monthly_frame`),
+and *Show graph* opens the graph (:mod:`app.views.daily_chart`): the same points,
+six curves for P25 ... P90. Both need a run rather than a table, and the graph
+window follows the tab the same way - redrawn by another hour, closed when the
+run goes.
 """
 from __future__ import annotations
 
@@ -79,7 +84,10 @@ from PySide6.QtWidgets import (
 
 from ..analysis import daily, staleness
 from ..analysis.linked import (
+    DEFAULT_POINTS_PER_MONTH,
     DOWNTIME_HEADERS,
+    MAX_POINTS_PER_MONTH,
+    MIN_POINTS_PER_MONTH,
     MONTHLY_HEADERS,
     DowntimeTable,
     LinkedModelError,
@@ -105,9 +113,6 @@ from .downtime_chart import DowntimeChartDialog
 from .simulation_settings_dialog import SimulationSettingsDialog
 
 
-_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
 #: The simulated year is a non-leap one, so the calendar control offers exactly it.
 YEAR = 2001
 FIRST_DAY = QDate(YEAR, 1, 1)
@@ -120,6 +125,10 @@ EMPTY_MESSAGE = (
     "downtime of the sequence from the selected start against its cumulative "
     "probability, with the 95 % DKW band."
 )
+
+#: The percentile the monthly analysis reports until another one is picked: the
+#: median, the number the tab's summary leads with.
+MONTHLY_LEVEL = 50.0
 
 #: Seed of the random stream. Fixed, so the same inputs give the same table.
 SEED = 1
@@ -237,16 +246,21 @@ class DowntimeView(QWidget):
         self._refresh_stale()
 
     def _fill_curve_choices(self, names: list[str]) -> None:
-        """Offer the curves the model reports: the two totals and one per operation."""
+        """Offer the curves the model reports: the two totals and one per operation.
+
+        The monthly analysis offers the whole project first and then the same
+        operations, so its default scope is the project rather than its last task.
+        """
         self.curve_combo.clear()
         self.curve_combo.addItem("Total downtime")
         self.curve_combo.addItem("Project duration")
         self.op_combo.clear()
+        self.op_combo.addItem(daily.PROJECT_LABEL)
         for name in names:
             self.curve_combo.addItem(name)
             self.op_combo.addItem(name)
-        if names:
-            self.op_combo.setCurrentIndex(len(names) - 1)
+        self.op_combo.setCurrentIndex(0)
+        self._update_actions()  # the scope picker lives again with a plan on screen
 
     # -- naming what moved since the run on screen -------------------------
 
@@ -325,6 +339,7 @@ class DowntimeView(QWidget):
             "linked": numbers["linked"],
             "seed": SEED,
             "curve": self.curve_combo.currentIndex(),
+            "points_per_month": self.points_per_month(),
             "hours": list(self._hours),
             "runs": numbers["runs"],
             "n_ops": numbers["n_ops"],
@@ -381,8 +396,8 @@ class DowntimeView(QWidget):
         every curve are rebuilt from the file - so the tab shows what the sweep
         that wrote the file produced (roadmap §5, decision (c)). The controls come
         back with it, so *Run Simulation* recomputes that sweep; the monthly
-        diagnostics and the daily graph need the runs themselves and stay empty
-        until then.
+        analysis and the daily graph need the runs themselves and stay empty until
+        then - at the resolution the file recorded, since that one it does carry.
 
         Returns ``True`` when a table was restored, and ``False`` - with the tab
         left empty - for a project without a run or one whose tables cannot be
@@ -417,6 +432,11 @@ class DowntimeView(QWidget):
             hours = [int(value) for value in data["hours"]]
             curve = int(data["curve"])
             blocks = list(data["curves"])
+            # A file written before the monthly analysis existed carries no
+            # resolution: it gets the tab's own default, and a hand-edited one is
+            # clamped to what the settings form offers.
+            points = int(data.get("points_per_month", DEFAULT_POINTS_PER_MONTH))
+            points = min(max(points, MIN_POINTS_PER_MONTH), MAX_POINTS_PER_MONTH)
         except (KeyError, TypeError, ValueError) as exc:
             return self._refuse_restore(f"its controls cannot be read ({exc})")
         if not QDate(YEAR, month, day).isValid():
@@ -446,6 +466,7 @@ class DowntimeView(QWidget):
             step_minutes=numbers["step_minutes"],
             linked=numbers["linked"],
             runs_per_day=len(hours),
+            points_per_month=points,
         )
         self._hours = hours
         self._sweep_years = numbers["years"]
@@ -464,6 +485,9 @@ class DowntimeView(QWidget):
         finally:
             self._syncing = False
         self._show_restored()
+        # The file's own resolution shapes the (still empty) monthly analysis:
+        # its numbers need the runs, which is what *Run Simulation* recomputes.
+        self._clear_monthly()
         # The run the file carried is the tab's reference point from here on.
         self._snapshot = staleness.take(self.settings, self.series, self.sequence)
         self._refresh_stale()
@@ -500,40 +524,59 @@ class DowntimeView(QWidget):
         self.summary_label.setWordWrap(True)
         layout.addWidget(self.summary_label)
 
-        monthly = QGroupBox("Monthly diagnostics of one operation")
+        monthly = QGroupBox("Monthly Analysis")
         monthly_layout = QVBoxLayout(monthly)
         monthly_controls = QHBoxLayout()
-        monthly_controls.addWidget(QLabel("Operation:"))
+        monthly_controls.addWidget(QLabel("Scope:"))
         self.op_combo = QComboBox()
+        self.op_combo.setToolTip(
+            "What the table measures: the whole project at once, or one operation "
+            "of the sequence and its own hours of downtime."
+        )
         self.op_combo.currentIndexChanged.connect(self._fill_monthly)
         monthly_controls.addWidget(self.op_combo, 1)
-        # Both act on the monthly diagnostics, so they wait for a run as well.
+        monthly_controls.addWidget(QLabel("Percentile:"))
+        self.percentile_combo = QComboBox()
+        self.percentile_combo.setToolTip(
+            "The percentile every point reports: P50 is the median, P90 the "
+            "unlucky year that one point in ten is worse than."
+        )
+        for level in daily.DAILY_PERCENTILES:
+            self.percentile_combo.addItem(daily.percentile_label(level))
+        self.percentile_combo.setCurrentIndex(
+            list(daily.DAILY_PERCENTILES).index(MONTHLY_LEVEL)
+        )
+        self.percentile_combo.setEnabled(False)
+        self.percentile_combo.currentIndexChanged.connect(self._fill_monthly)
+        monthly_controls.addWidget(self.percentile_combo)
+        # Both act on the monthly analysis, so they wait for a run as well.
         self.monthly_export_button = QPushButton("Export table as...")
         self.monthly_export_button.setToolTip(
-            "Write the monthly diagnostics of the selected operation to a new CSV "
-            "file: twelve rows, one per month, with the workability and the two "
-            "waiting columns as the table shows them."
+            "Write the monthly analysis to a new CSV file: one row per point - "
+            "the downtime, the window waiting time and the workability of the "
+            "selected scope at the selected percentile - as the table shows them."
         )
         self.monthly_export_button.setEnabled(False)
         self.monthly_export_button.clicked.connect(self._export_monthly)
         monthly_controls.addWidget(self.monthly_export_button)
         self.daily_button = QPushButton("Show graph")
         self.daily_button.setToolTip(
-            "Plot every day of the year as six percentiles - P25 to P90 - of the "
-            "model's downtime, or of the hindcast's own window waiting and "
-            "workability, for one task or the whole project."
+            "Plot the points of the monthly analysis as six percentiles - P25 to "
+            "P90 - of the model's downtime, or of the hindcast's own window "
+            "waiting and workability, for one task or the whole project."
         )
         self.daily_button.setEnabled(False)
         self.daily_button.clicked.connect(self._show_daily_chart)
         monthly_controls.addWidget(self.daily_button)
         monthly_layout.addLayout(monthly_controls)
-        self.monthly_table = QTableWidget(12, len(MONTHLY_HEADERS))
+        self.monthly_table = QTableWidget(0, len(MONTHLY_HEADERS))
         self.monthly_table.setHorizontalHeaderLabels(list(MONTHLY_HEADERS))
         self.monthly_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        for row, name in enumerate(_MONTHS):
-            self.monthly_table.setItem(row, 0, QTableWidgetItem(name))
         monthly_layout.addWidget(self.monthly_table)
-        layout.addWidget(monthly, 2)
+        self._clear_monthly()
+        # The analysis is now a table of its own, so it gets as much room as the
+        # downtime table beside it rather than a fixed twelve rows' worth.
+        layout.addWidget(monthly, 3)
 
         self.log = QTextEdit()
         self.log.setReadOnly(True)
@@ -667,9 +710,14 @@ class DowntimeView(QWidget):
         """Take the settings of the next run (what the dialog's OK writes).
 
         A table already on screen stays, and the strip above it starts naming what
-        the new settings changed - the table is older than them now.
+        the new settings changed - the table is older than them now. The monthly
+        analysis is the one exception: it is drawn from the run in memory at a
+        resolution the settings choose, so another *points per month* re-reads it
+        on the spot and nothing is simulated again
+        (:meth:`points_per_month`).
         """
         self.settings = settings
+        self._fill_monthly()
         self._refresh_stale()
 
     def run_simulation(self) -> bool:
@@ -1052,7 +1100,7 @@ class DowntimeView(QWidget):
                 f"Start: {self.start_label()}, timestep {numbers['step_minutes']} min",
                 f"Mode: {mode}",
                 "",
-                "The monthly diagnostics and the daily graph are not kept in the "
+                "The monthly analysis and the daily graph are not kept in the "
                 "file - they need the simulated years themselves. Use Simulation "
                 "> Run Simulation to compute the run again and get them back.",
             ]
@@ -1066,6 +1114,9 @@ class DowntimeView(QWidget):
         self.chart_button.setEnabled(has_table)
         self.monthly_export_button.setEnabled(has_run)
         self.daily_button.setEnabled(has_run)
+        # The scope and the percentile act on the monthly analysis of that run.
+        self.op_combo.setEnabled(self.op_combo.count() > 0)
+        self.percentile_combo.setEnabled(has_run)
         # A run read from a file has one start - the one it was saved with - so
         # neither control can pick another until *Run Simulation* recomputes the
         # sweep.
@@ -1097,50 +1148,135 @@ class DowntimeView(QWidget):
             rows.add(min(max(index, 0), last))
         return rows
 
-    def _monthly_values(self, op: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """``(workability, mean waiting, SD waiting)`` of operation ``op``.
+    def points_per_month(self) -> int:
+        """The days of each month the monthly analysis reports, clamped to the form.
 
-        The three columns the monthly table shows, and the three the export writes,
-        from one place so the file cannot say something the screen does not. The
-        core counts waiting time in timesteps, so both waiting columns are
-        multiplied by the length of a step before they leave this method: the
-        headers say hours, and a 3-hourly record would otherwise report a third of
-        the wait it measured.
+        The resolution is the settings dialog's (*points per month*, 1 ... 20) and
+        never part of the run: the sweep computes every day of the year, so this
+        only decides how many of them the table and the graph print. A settings
+        object from an older project or a hand-edited file is clamped rather than
+        refused, so the table always has a row count it can draw.
         """
-        result = self._result
-        step = self._inputs.step_hours
-        return (
-            np.asarray(result["monthly_workability"][op], dtype=float),
-            np.asarray(result["monthly_waiting_mean"][op], dtype=float) * step,
-            np.asarray(result["monthly_waiting_sd"][op], dtype=float) * step,
-        )
+        try:
+            count = int(self.settings.points_per_month)
+        except (AttributeError, TypeError, ValueError):
+            return DEFAULT_POINTS_PER_MONTH
+        return min(max(count, MIN_POINTS_PER_MONTH), MAX_POINTS_PER_MONTH)
 
-    def _fill_monthly(self) -> None:
-        """Fill the monthly diagnostics of the selected operation."""
-        op = self.op_combo.currentIndex()
-        if (
-            self._result is None
-            or self._inputs is None
-            or not 0 <= op < self._inputs.n_ops
+    def monthly_level(self) -> float:
+        """The percentile the monthly analysis reports: P50 until another is picked."""
+        index = self.percentile_combo.currentIndex()
+        levels = daily.DAILY_PERCENTILES
+        return levels[index] if 0 <= index < len(levels) else MONTHLY_LEVEL
+
+    def monthly_values(
+        self, scope: int = 0, level: float = MONTHLY_LEVEL
+    ) -> dict[str, np.ndarray] | None:
+        """The three columns of the monthly analysis, keyed by their headers.
+
+        ``scope`` 0 is the whole project and ``k`` operation ``k``; ``level`` is
+        the percentile every point reports. Each column is a ``(12, points)`` grid
+        in the order of :func:`~app.analysis.daily.month_points`: the model's own
+        downtime from the runs of the sweep (:func:`~app.analysis.daily.sweep_grid`),
+        and the hindcast's window waiting time and workability
+        (:func:`~app.analysis.daily.record_grid`), each percentiled over the years
+        of the point - a lookup on the run in memory, never a simulation.
+
+        One place computes what the table prints and what the export writes, so
+        the file cannot say something the screen does not. The core counts waiting
+        time in timesteps, so both hindcast grids are given the length of a step:
+        the headers say hours, and a 3-hourly record would otherwise report a third
+        of the wait it measured. ``None`` when there is no run to read.
+        """
+        if self._result is None or self._inputs is None:
+            return None
+        hour = self.current_hour()
+        series = self._analysed_series()
+        if hour is None or not self._results or series is None:
+            return None
+        scope = int(scope)
+        project = not 0 < scope <= self._inputs.n_ops
+        column = None if project else scope - 1
+        points = self.points_per_month()
+
+        def samples(result):
+            """The chosen scope's one value per simulated year."""
+            if column is None:
+                return result["total"]
+            return result["downtime"][:, column]
+
+        workable = (
+            np.all(self._inputs.workable.astype(bool), axis=0)
+            if project
+            else self._inputs.workable[scope - 1].astype(bool)
+        )
+        grids = {
+            MONTHLY_HEADERS[1]: daily.sweep_grid(self._results, hour, samples),
+        }
+        for header, metric in (
+            (MONTHLY_HEADERS[2], daily.WAITING_METRIC),
+            (MONTHLY_HEADERS[3], daily.WORKABILITY_METRIC),
         ):
+            grids[header] = daily.record_grid(
+                workable,
+                series.timestamps,
+                metric,
+                step_hours=self._inputs.step_hours,
+            )
+        return {
+            header: daily.monthly_points(grid, level, points)
+            for header, grid in grids.items()
+        }
+
+    def _fill_monthly(self, *_args) -> None:
+        """Fill the monthly analysis of the scope and percentile on screen."""
+        values = self.monthly_values(self.op_combo.currentIndex(), self.monthly_level())
+        if values is None:
             self._clear_monthly()
             return
-        workability, mean, deviation = self._monthly_values(op)
-        for row in range(12):
-            values = (
-                f"{workability[row]:.3f}",
-                f"{mean[row]:.2f}",
-                f"{deviation[row]:.2f}",
-            )
-            for column, text in enumerate(values, start=1):
-                self.monthly_table.setItem(row, column, QTableWidgetItem(text))
+        self._layout_monthly()
+        row = 0
+        for number, days in enumerate(
+            daily.month_points(self.points_per_month()), start=1
+        ):
+            for offset, day in enumerate(days):
+                self.monthly_table.setItem(
+                    row, 0, QTableWidgetItem(date_label(number, day))
+                )
+                for column, header in enumerate(MONTHLY_HEADERS[1:], start=1):
+                    item = QTableWidgetItem(
+                        _number_text(values[header][number - 1, offset])
+                    )
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.monthly_table.setItem(row, column, item)
+                row += 1
         self.monthly_table.resizeColumnsToContents()
 
     def _clear_monthly(self) -> None:
-        """Empty the monthly diagnostics, keeping the month names and the headers."""
-        for row in range(12):
-            for column in range(1, len(MONTHLY_HEADERS)):
-                self.monthly_table.setItem(row, column, QTableWidgetItem(""))
+        """Empty the monthly analysis, keeping its points and the headers.
+
+        The rows stay - one per point of the current resolution - and only their
+        numbers go: an empty table still says which points it would report.
+        """
+        self._layout_monthly()
+        row = 0
+        for number, days in enumerate(
+            daily.month_points(self.points_per_month()), start=1
+        ):
+            for day in days:
+                self.monthly_table.setItem(
+                    row, 0, QTableWidgetItem(date_label(number, day))
+                )
+                for column in range(1, len(MONTHLY_HEADERS)):
+                    self.monthly_table.setItem(row, column, QTableWidgetItem(""))
+                row += 1
+
+    def _layout_monthly(self) -> None:
+        """Give the monthly table one row per point of the current resolution."""
+        self.monthly_table.setRowCount(
+            len(daily.month_points(self.points_per_month()))
+            * self.points_per_month()
+        )
 
     def _clear_tables(self) -> None:
         """Empty both tables, keeping their headers."""
@@ -1247,7 +1383,7 @@ class DowntimeView(QWidget):
     def daily_curves(
         self, metric: str, scope: int = 0
     ) -> daily.DailyCurves | None:
-        """The daily percentile curves of ``metric`` for a task, or the project at 0.
+        """The percentile curves of ``metric`` for a task, or the project at 0.
 
         Nothing is simulated: downtime comes from the runs the sweep already
         computed (:func:`~app.analysis.daily.sweep_grid`, at the hour on screen),
@@ -1255,6 +1391,10 @@ class DowntimeView(QWidget):
         (:func:`~app.analysis.daily.record_grid`). Changing the metric or the scope
         in the graph window is therefore a lookup, and the window can be redrawn on
         every change of the tab without cost.
+
+        The curves are drawn on the same points the monthly analysis reports
+        (:meth:`points_per_month`, 1 ... 20 days a month), so the graph and the
+        table above it describe one and the same set of days.
 
         ``None`` when there is nothing to draw - no run, or a metric the record
         cannot supply because no series is loaded.
@@ -1299,7 +1439,13 @@ class DowntimeView(QWidget):
                 step_hours=self._inputs.step_hours,
             )
             source = f"the {grid.shape[1]} year(s) of the hindcast"
-        return daily.daily_curves(metric, label, grid, source)
+        return daily.daily_curves(
+            metric,
+            label,
+            grid,
+            source,
+            points_per_month=self.points_per_month(),
+        )
 
     # -- exporting and plotting ---------------------------------------------
 
@@ -1380,33 +1526,40 @@ class DowntimeView(QWidget):
         return self._chart_dialog
 
     def _monthly_slug(self) -> str:
-        """The operation on screen, as a file name."""
+        """The scope on screen, as a file name: ``project`` or an operation's name."""
+        if self.op_combo.currentIndex() <= 0:
+            return "project"
         return _slug(self.op_combo.currentText()) or "task"
 
     def _default_monthly_path(self) -> Path:
-        """``monthly_<task>.csv`` in the folder of the imported file."""
+        """``monthly_<scope>.csv`` in the folder of the imported file."""
         source = getattr(self._analysed_series(), "source_path", None)
         folder = Path(source).parent if source is not None else self._export_dir
         return folder / f"monthly_{self._monthly_slug()}.csv"
 
     def _export_monthly(self) -> Path | None:
-        """Ask for a file name and write the monthly diagnostics there.
+        """Ask for a file name and write the monthly analysis there.
 
-        The file holds what the monthly table shows for the selected operation -
-        twelve rows, one per month, with the workability and the two waiting
-        columns - so it can be opened as-is in a spreadsheet. Returns the file
-        written, or ``None`` when the user cancelled or nothing has been run.
+        The file holds what the monthly table shows - one row per point of every
+        month, with the downtime, the window waiting time and the workability of
+        the scope and percentile on screen - so it can be opened as-is in a
+        spreadsheet. Returns the file written, or ``None`` when the user cancelled
+        or nothing has been run.
         """
-        op = self.op_combo.currentIndex()
-        if (
-            self._result is None
-            or self._inputs is None
-            or not 0 <= op < self._inputs.n_ops
-        ):
+        values = self.monthly_values(
+            self.op_combo.currentIndex(), self.monthly_level()
+        )
+        if values is None:
             return None
+        frame = monthly_frame(
+            values[MONTHLY_HEADERS[1]],
+            values[MONTHLY_HEADERS[2]],
+            values[MONTHLY_HEADERS[3]],
+            daily.month_points(self.points_per_month()),
+        )
         path, _filter = QFileDialog.getSaveFileName(
             self,
-            "Export the monthly diagnostics",
+            "Export the monthly analysis",
             str(self._default_monthly_path()),
             "CSV files (*.csv);;All files (*)",
         )
@@ -1414,16 +1567,16 @@ class DowntimeView(QWidget):
             return None  # cancelled
         target = Path(path)
         try:
-            write_csv_frame(monthly_frame(*self._monthly_values(op)), target)
+            write_csv_frame(frame, target)
         except MetoceanFormatError as exc:
-            self.statusMessage.emit("The monthly diagnostics could not be exported.")
+            self.statusMessage.emit("The monthly analysis could not be exported.")
             QMessageBox.critical(self, "Cannot export the table", str(exc))
             return None
         self._export_dir = target.parent
         self.folderUsed.emit(target.parent)
         self.statusMessage.emit(
-            f"Exported the monthly diagnostics of {self.op_combo.currentText()} "
-            f"to {target.name}."
+            f"Exported the monthly analysis of {self.op_combo.currentText()} "
+            f"at {daily.percentile_label(self.monthly_level())} to {target.name}."
         )
         return target
 
@@ -1471,6 +1624,17 @@ def _stored_percentiles(block) -> list[Percentile]:
         except (KeyError, TypeError, ValueError):
             return []
     return reported
+
+
+def _number_text(value) -> str:
+    """``"12.34"``: a monthly number as the table prints it, ``""`` where it is empty.
+
+    Two decimals is every digit the export writes, so the file and the screen
+    cannot disagree, and a point no year answered is an empty cell rather than a
+    ``nan`` in a table of hours.
+    """
+    number = float(value)
+    return f"{number:.2f}" if np.isfinite(number) else ""
 
 
 def _slug(text: str) -> str:

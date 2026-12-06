@@ -2,67 +2,53 @@
 
 ## Current Work Focus
 
-**The window remembers itself between two runs.** New `gui/app/preferences.py` (Qt-free) writes one
-per-user JSON file - geometry + maximised flag, heat map palette, last folder of each file dialog -
-and `MainWindow` is its only writer. **475 tests green** (`python -m pytest tests -q`, ~9 s; the
-process sometimes exits non-zero *after* the summary line - pre-existing Qt/core teardown).
+**The monthly table became a *Monthly Analysis* with a resolution of its own.** New
+`points_per_month` setting (1 - 20, default 3) in `SimulationSettings` + the settings dialog, a
+"Monthly Analysis" group on the downtime tab (Scope / Percentile / export / graph), and
+`12 x points_per_month` rows of Downtime (h) / Window Waiting (h) / Workability (%) per point.
+**479 tests green** (`python -m pytest tests -q`, ~10 s; the process sometimes exits non-zero *after*
+the summary line - pre-existing Qt/core teardown).
 
-## Last Session - what the window remembers
+## Last Session - the monthly analysis
 
-- `gui/app/preferences.py`: `PREFERENCES_VERSION = 1`, `FOLDER_KEYS = (metocean, project, sequence,
-  export)`, `WindowState` (x/y/width/height/maximized, `rect()` -> `None` without a size),
-  `Preferences` (`folder()` / `set_folder()` -> "did it change", `to_dict` / `from_dict` drop unknown
-  keys and wrong types), `config_dir()` (APPDATA -> `Library/Application Support` -> `XDG_CONFIG_HOME`
-  -> `~/.config`; `MARINE_CONFIG_DIR` wins, read on every call), `usable_directory()`,
-  `load_preferences()` (any error -> defaults), `save_preferences()` (`False`, never raises; `.tmp`
-  + `replace`).
-- `main_window.py`: `self.preferences` loaded before the views (restored palette pushed to both heat
-  maps without a status message), `_seed_view_folders()`, `_start_directory()` / `_start_path()` for
-  the two project dialogs, `_remember_folder()`, `_window_state()` (a maximised window keeps the frame
-  it was restored to, `_normal_frame`, with `normalGeometry()` as the fallback), `_restore_window_state()`
-  (`_visible_area()` looks the rect's centre up on every screen, otherwise `_center_on_primary_screen(rect)`),
-  `showEvent` applies `maximized` once, `closeEvent` saves. `set_heatmap_palette`, `load_project` /
-  `write_project` and the six `folderUsed` connections persist as they happen.
-- Views: `ImportView`, `ActivityView`, `ExceedanceView`, `HsTpView`, `DowntimeView` gained
-  `folderUsed = Signal(object)` (emitted after a dialog really ended in a file) and
-  `set_folder()` / `set_export_dir()`; the export tabs keep home as their fallback, so nothing changes
-  when the profile is empty.
-- Tests (439 -> 475): `tests/conftest.py` autouse fixture points `MARINE_CONFIG_DIR` at
-  `tmp_path/profile`; `tests/test_preferences.py` (21) pins the three platform paths, the override,
-  "never in a system folder", round trip, corrupt / wrong-shape / newer documents, atomic save, an
-  unwritable profile and `usable_directory`; `tests/test_preferences_gui.py` (15) pins geometry
-  restore, the off-screen fallback, maximised round trip, the palette surviving a restart, the seeded
-  and cancelled dialogs and a read-only profile.
-- README: *What the window remembers* after the workflow, plus a paragraph in *Tests*.
+- `analysis/linked.py`: `MIN/MAX/DEFAULT_POINTS_PER_MONTH`, `MONTHLY_HEADERS = ("Month", "Downtime (h)",
+  "Window Waiting (h)", "Workability (%)")`, `SimulationSettings.points_per_month` (defaulted, so old
+  equality tests stay green), `monthly_frame(downtime, waiting, workability, points)` -> `12n` rows,
+  `date_label` month column ("3 April"), two decimals, `NaN` -> empty cell.
+- `analysis/daily.py`: `month_points(n)` (twelve tuples; `1 + part * length // n`), `points_of_year(n)`,
+  shared `_percentile_rows`, `monthly_points(grid, level, n)` -> `(12, n)`, `daily_curves(...,
+  points_per_month=None)` with `DailyCurves.points_per_month` / `.points` / `.drawn(level)`.
+- `views/downtime_view.py`: `QGroupBox("Monthly Analysis")`, `op_combo` (`PROJECT_LABEL` at index 0),
+  `percentile_combo` (`daily.DAILY_PERCENTILES`, P50 = `MONTHLY_LEVEL`), public `monthly_values(scope=0,
+  level=50.0)` feeding `_fill_monthly` and `_export_monthly`, `points_per_month()` (clamped),
+  `monthly_level()`, `_layout_monthly` / `_clear_monthly` (rows exist with no run), `set_settings`
+  re-reads the table, `run_state` / `set_run` carry the resolution (`.get` + clamp).
+- `analysis/staleness.py`: `_setting_changes` ignores `points_per_month` - the sweep computes every day.
+- `views/daily_chart.py`: draws `curves.drawn(level)` and says "N point(s) a year - n a month".
+- Tests (475 -> 479): `test_daily.py` (points a month, `monthly_points`, restricted `daily_curves`),
+  `test_linked.py` (frame rows/labels/percent/blank), `test_project.py` (round trip), `test_gui_smoke.py`
+  (empty table names its points, scope/percentile wiring via a spy, export of P50 and P90, graph on the
+  same points, points-change-without-a-banner).
+- Docs: `README.md`, `about_dialog.py`, `memory-bank/*`.
 
 ## Active Decisions
 
-- **A plain JSON file, not `QSettings`**: inspectable, diffable, the same shape as `Project.save`, and
-  hermetic in tests through `MARINE_CONFIG_DIR` (`QSettings` writes the registry on Windows and has no
-  seam for a temporary profile).
-- **Never a machine-wide location**: roaming profile / user library / XDG, so an install under
-  `Program Files` or `/usr` needs no administrator.
-- **Failure is silent**: no dialog, no status message - a lost memory is not a broken session, and
-  `main()` never learns that the write failed.
-- **The window is the single writer**; a view only announces the folder a dialog ended in, and a
-  cancelled dialog announces nothing.
-- *(kept)* Palette applied on *OK* only, pushed to both views by the window; now also remembered.
-- *(kept)* One unique glyph per leaf menu item, none on the six titles; Help is about the application.
+- **1 point = 1 row, and the point is the first day of each equal part of the month** (the
+  `sweep_hours` rule) - three a month are the 1st / 11th / 21st, and February's 1st / 10th / 19th.
+- **Every cell is the percentile across that day's years**, never a monthly mean; the graph plots the
+  identical days, so table and picture can never disagree.
+- **The resolution never marks a run stale**: `staleness` skips it and `set_settings` re-reads the
+  table, because the sweep already computed every day.
+- **Workability is a percent (0 - 100)** in the monthly analysis, as the header says - a deliberate
+  change from the old 0 - 1 share; `daily.WAITING_METRIC` stays "Window waiting (h)".
+- **Default scope is now *Full project*** (index 0) and the export is `monthly_project.csv`.
+- *(kept)* A plain JSON preferences file, never a machine-wide location, failures silent.
 
 ## Blockers / Known Limits
 
-- **Wayland cannot place a window**: `move()` is a no-op there, so the *position* half of the restore
-  only works on X11 / Windows / macOS; the size still comes back.
-- **`_normal_frame` only knows frames this session set up**: it holds the rectangle the window was
-  restored to, so a window the user maximises after resizing comes back to the restored frame; on a real
-  platform `normalGeometry()` is used instead when `_normal_frame` is unset. The offscreen plugin reports
-  the maximised rectangle for both, which is why the tests assert the flag rather than the frame.
-- **macOS draws no menu-bar icons**; no arm64 macOS build; Linux needs a shared libpython - unchanged.
-
-## Next Steps
-
-1. Round of `python gui/main.py` on real hardware: close maximised, reopen; import a file from another
-   drive, restart, check the dialog opens there.
-2. Look at the bar on real hardware (`import` vs `open-sequence` differ least).
-3. Module E type 2 (`roadmap.md` §2, figure 6.11) - unchanged, see `progress.md`.
-
+- **A restored run carries no monthly numbers**: they need the simulated years, so the table stays empty
+  (at the file's own resolution) until *Run Simulation*.
+- **A one-year hindcast makes its percentiles coincide**: P50 = P90 for window waiting and workability,
+  which the tests assert rather than work around.
+- **Wayland cannot place a window**; **macOS draws no menu-bar icons**; no arm64 macOS build; Linux
+  needs a shared libpython - unchanged.

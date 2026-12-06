@@ -57,9 +57,16 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   *Resample to 1 h* / *Use original record*, *Remove Negatives* - `gap_fill_refusal()` and
   `_interpolated_view_reason()` are what disables them, and a derived record keeps saying so (a warning
   row, a status count, `_filled` / `_h`).
-- ***Simulation* holds the run**: *Simulation Settings...* opens `SimulationSettingsDialog` (four fields,
-  a cost line refreshed by both spins, a tooltip on every widget *and* its form label) and *Run
-  Simulation* sweeps the tab's settings; both switch to the Downtime tab first.
+- ***Simulation* holds the run**: *Simulation Settings...* opens `SimulationSettingsDialog` (five fields -
+  the four of the run plus *points per month* - a cost line refreshed by every spin, a tooltip on every
+  widget *and* its form label) and *Run Simulation* sweeps the tab's settings; both switch to the
+  Downtime tab first.
+- **A tab's own pickers sit in its group box, above the table they fill**: the Downtime tab's *Monthly
+  Analysis* frame carries *Scope* (whole project first, then one operation), *Percentile* (P25 - P90,
+  P50 default), *Export table as...* and *Show graph* in one row, and neither picker simulates anything:
+  `op_combo.currentIndexChanged` / `percentile_combo.currentIndexChanged` both land on `_fill_monthly`,
+  which re-reads `monthly_values()`. The rows are rebuilt to `12 * points per month` even with nothing
+  run, so the table always says which points it would report.
 - ***Settings* holds the look**: `&Settings` sits after `&Simulation` with *Heatmap...*, which opens
   `HeatmapColorsDialog` over the window; a Sequential / Diverging combo refills a `QListWidget` whose
   entries carry a swatch icon (`palette_swatch()` paints the ramp on `Base` with the same alpha ramp)

@@ -1,7 +1,7 @@
 """What one run was computed from, and what has moved since (the stale strip).
 
 The Downtime tab keeps a run on screen until the next one replaces it: the
-table, its monthly diagnostics and its log belong to the settings, the metocean
+table, its monthly analysis and its log belong to the settings, the metocean
 record and the plan they were computed with, and throwing them away the moment
 one of the three moves would throw away what the analyst is reading. What it
 does instead is *say* what changed - the coloured strip above the table - and
@@ -17,7 +17,8 @@ moved instead of only *that* something did.
 The comparison is cheap because it is mostly identity: the record is held, so
 the same object is the same data (a rebuilt record is compared through a
 fingerprint of the columns the model reads); the plan is compared task by task
-through ``Activity.to_dict()``; and the settings are four fields. Ordering the
+through ``Activity.to_dict()``; and the settings are four fields - the fifth,
+the points a month of the monthly analysis, is not part of the run at all. Ordering the
 tasks differently changes no number the model reports - the same graph is the
 same downtime - so it is deliberately not a change.
 """
@@ -126,7 +127,14 @@ def changes(
 
 
 def _setting_changes(before, after, record_changed: bool) -> list[str]:
-    """The four controls of a run, named one by one where they differ."""
+    """The controls of a run, named one by one where they differ.
+
+    ``points_per_month`` is deliberately not one of them: it is the resolution of
+    the monthly analysis, not of the run. The sweep computes every day of the
+    year either way, so the table on screen still holds every number another
+    choice of points would report - and a strip claiming otherwise would ask for
+    a simulation that changes nothing.
+    """
     found: list[str] = []
     if after.years != before.years:
         found.append(f"simulated years {before.years} -> {after.years}")

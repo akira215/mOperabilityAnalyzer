@@ -32,13 +32,21 @@ from app.analysis.daily import (
     calendar_year_codes,
     daily_curves,
     day_number,
+    month_points,
     month_ticks,
+    monthly_points,
     percentile_label,
+    points_of_year,
     record_grid,
     sweep_grid,
     waiting_steps,
 )
-from app.analysis.linked import MONTH_NAMES
+from app.analysis.linked import (
+    DEFAULT_POINTS_PER_MONTH,
+    MAX_POINTS_PER_MONTH,
+    MIN_POINTS_PER_MONTH,
+    MONTH_NAMES,
+)
 
 
 def _two_year_record() -> tuple[pd.DatetimeIndex, np.ndarray]:
@@ -86,6 +94,43 @@ def test_the_month_bands_end_on_the_last_day_of_each_month():
     # A band ends where the next one starts, and the first one starts on day 1.
     for last, following in zip(MONTH_LAST_DAYS[:-1], MONTH_FIRST_DAYS[1:]):
         assert last + 1 == following
+
+
+def test_a_month_is_cut_into_equal_parts_and_its_first_day_stands_for_one():
+    """``points_per_month`` samples the 1st of each part, as a sweep does a day."""
+    assert DEFAULT_POINTS_PER_MONTH == 3
+    assert month_points(1) == tuple((1,) for _ in range(12))
+    assert month_points(3)[0] == (1, 11, 21)  # 31 days in three parts
+    assert month_points(3)[1] == (1, 10, 19)  # February has 28
+    assert month_points(3)[3] == (1, 11, 21)  # April has 30: 1, 11, 21
+    # Twenty a month is the finest the form offers, and always the same count.
+    assert all(len(days) == MAX_POINTS_PER_MONTH for days in month_points(20))
+    # Twenty points of a 31-day month end on the 30th, and of February the 27th.
+    assert month_points(20)[0][-1] == 30
+    assert month_points(20)[1][-1] == 27
+    for count in range(MIN_POINTS_PER_MONTH, MAX_POINTS_PER_MONTH + 1):
+        days = month_points(count)
+        assert len(days) == 12
+        assert all(len(row) == count for row in days)
+        # A point never falls past the month it belongs to.
+        assert days[1][-1] <= 28 and days[0][-1] <= 31
+    with pytest.raises(ValueError):
+        month_points(0)
+    with pytest.raises(ValueError):
+        month_points(MAX_POINTS_PER_MONTH + 1)
+
+
+def test_the_points_of_a_year_are_the_days_of_the_months_in_order():
+    """The sampled days counted as day 1 ... 365, one per point of every month."""
+    year = points_of_year(1)
+    assert year == MONTH_FIRST_DAYS  # one point a month is the 1st of each
+    assert len(points_of_year(3)) == 36
+    assert len(points_of_year(12)) == 144
+    assert points_of_year(3)[:4] == (1, 11, 21, 32)
+    assert all(1 <= day <= DAY_COUNT for day in points_of_year(20))
+    # The days rise through the year and never repeat.
+    year = points_of_year(20)
+    assert list(year) == sorted(set(year))
 
 
 # -- the calendar -----------------------------------------------------------
@@ -234,3 +279,54 @@ def test_daily_curves_refuse_a_grid_that_is_not_a_year():
         daily_curves(DOWNTIME_METRIC, "x", np.zeros(DAY_COUNT), "y")
     with pytest.raises(ValueError):
         daily_curves(DOWNTIME_METRIC, "x", np.zeros((DAY_COUNT - 1, 2)), "y")
+
+
+# -- the points a month -----------------------------------------------------
+def test_monthly_points_percentiles_every_point_of_its_month():
+    """A ``(12, n)`` grid of one percentile per sampled day, NaN where empty."""
+    grid = np.full((DAY_COUNT, 2), np.nan)
+    # The first day of January works in one year out of two, its 11th in both.
+    day_one = month_points(3)[0][0]
+    grid[day_one - 1] = [0.0, 100.0]
+    grid[points_of_year(3)[1] - 1] = [40.0, 60.0]
+
+    values = monthly_points(grid, 50.0, 3)
+    assert values.shape == (12, 3)
+    assert values[0, 0] == pytest.approx(50.0)  # the two years' median
+    assert values[0, 1] == pytest.approx(50.0)
+    # A point no year covered has no answer, and is not smoothed into a zero.
+    assert np.isnan(values[0, 2])
+    assert np.isnan(values[1:]).all()
+
+    # Another percentile of the same point is another number, not another run.
+    top = monthly_points(grid, 90.0, 3)
+    assert top[0, 0] == pytest.approx(90.0)
+    assert top[0, 0] > values[0, 0]
+
+    # A coarser resolution reads fewer days, and the first of each month stays.
+    assert monthly_points(grid, 50.0, 1).shape == (12, 1)
+    assert monthly_points(grid, 50.0, 1)[0, 0] == pytest.approx(50.0)
+
+
+def test_daily_curves_of_a_fixed_number_of_points_a_month_keep_only_those_days():
+    """The graph and the monthly table describe the same days, and no others."""
+    grid = np.ones((DAY_COUNT, 1))
+    curves = daily_curves(
+        DOWNTIME_METRIC, "Full project", grid, "the test record", points_per_month=3
+    )
+    assert curves.points_per_month == 3
+    assert curves.points == points_of_year(3)
+    assert len(curves.points) == 36
+    # The x axis of the graph is those days, and every point carries a value.
+    x, y = curves.drawn(50.0)
+    np.testing.assert_allclose(x, np.asarray(points_of_year(3)) - 1.0)
+    np.testing.assert_allclose(y, np.ones(36))
+    # Every other day of the year has no point at all.
+    assert np.isfinite(curves.curve(50.0)[0])  # 1 January is a point
+    assert np.isnan(curves.curve(50.0)[1])  # 2 January is not
+
+    # Without a resolution the graph draws every one of the 365 days.
+    whole = daily_curves(DOWNTIME_METRIC, "Full project", grid, "the record")
+    assert whole.points_per_month is None
+    assert len(whole.points) == DAY_COUNT
+    assert np.isfinite(whole.curve(50.0)).all()

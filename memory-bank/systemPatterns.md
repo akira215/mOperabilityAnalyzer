@@ -17,9 +17,10 @@ Layered, with the heavy computation isolated from the UI:
   `Activity` / `HsTpTable` / `band_*`, `TaskSequence` (uids, modes, relations, JSON round trip),
   `project` (`Project`, `PROJECT_VERSION = 1`, `FILE_SUFFIX` - the `.mopr` document).
 - **Analysis** (`gui/app/analysis/`) - `workable_mask` + `estimate_markov` (NumPy reference), `linked`
-  (inputs, refusals, sweep helpers, downtime table, monthly frame), `daily` (the day x year grids and
-  the P25 - P90 curves), `staleness` (the `RunSnapshot` of a run and what moved since),
-  `monthly_exceedance`, `hstp`, `schedule`, `exceedance`.
+  (inputs, refusals, sweep helpers, downtime table, `monthly_frame` / `MONTHLY_HEADERS` /
+  `MIN/MAX/DEFAULT_POINTS_PER_MONTH`), `daily` (the day x year grids, `month_points` /
+  `points_of_year` / `monthly_points` and the P25 - P90 curves), `staleness` (the `RunSnapshot` of a
+  run and what moved since), `monthly_exceedance`, `hstp`, `schedule`, `exceedance`.
 - **Bridge** (`bridge/markov_core.py`) - locates and calls the library; one `MarkovModel` per prepared
   sequence. **Core** (`core/`) - C++17, plain C ABI: `model.cpp` estimates, `simulate.cpp` walks
   (`walk_pair` for a coupled pair), `api.cpp` the ABI and the ECDF, `selftest.cpp` the assertions.
@@ -115,7 +116,14 @@ Layered, with the heavy computation isolated from the UI:
   leaves it open (the strip says so); `analysis/daily.py` builds a `(day, year)` grid (`sweep_grid`
   from the runs of the hour on screen, `record_grid` from the record's workable mask by one
   `np.bincount`), takes the P25 - P90 across a day's years, so the combos are lookups and 29 February
-  has no row, and the monthly table reuses `monthly_frame()`.
+  has no row.
+- **`points_per_month` is display resolution, not input**: `month_points(n)` cuts each month into `n`
+  equal parts and takes the first day of each (`1 + part * length // n`), `points_of_year(n)`,
+  `daily.monthly_points(grid, level, n)` and `daily_curves(..., points_per_month=n)` all read those
+  same days, and `DowntimeView.monthly_values(scope, level)` is the one place the monthly table and
+  its export come from. The sweep still computes every day, so `staleness._setting_changes`
+  deliberately **ignores** it (no amber strip, no re-run) while `set_settings` re-reads the table;
+  the value rides in the `.mopr` block with a `.get` + clamp, so no `PROJECT_VERSION` bump.
 - **A session is one document, and only the window knows all three tabs**: `MainWindow.project()`
   gathers (`import_view.series`, `activity_view.sequence`, `downtime_view.run_state()`, `data_notes()`)
   and `set_project()` restores in dependency order (record -> plan -> downtime inputs -> `set_run`); the
@@ -162,8 +170,9 @@ Layered, with the heavy computation isolated from the UI:
   (`TaskSequence`, `SEQUENCE_VERSION = 1`), `project` (`Project.save` / `.load` -> `ProjectFormatError`).
 - `gui/app/analysis/` - `operability`, `linked` (`linked_inputs`, `unsupported_*`, `year_days` /
   `sweep_hours` / `sweep_starts` / `hours_label` / `date_label`, `downtime_table` / `downtime_frame`,
-  `monthly_frame`, `timestep_minutes`, `SimulationSettings`), `staleness` (`RunSnapshot`, `take`,
-  `changes`, `series_digest`), `daily`, `exceedance`, `hstp`, `schedule`.
+  `monthly_frame`, `MIN/MAX/DEFAULT_POINTS_PER_MONTH`, `timestep_minutes`, `SimulationSettings`),
+  `staleness` (`RunSnapshot`, `take`, `changes`, `series_digest`), `daily` (`month_points`,
+  `points_of_year`, `monthly_points`, `daily_curves`), `exceedance`, `hstp`, `schedule`.
 - `gui/app/views/` - the five tabs (+ `downtime_chart`, `daily_chart`, `simulation_settings_dialog`,
   `heatmap_colors_dialog`, `about_dialog`, `licence_dialog`), `main_window`, the shared `range_table` /
   `heat`; `resources.py` + `res/` + `tools/build_icons.py`; `docs/` and `testfiles/` are git-ignored

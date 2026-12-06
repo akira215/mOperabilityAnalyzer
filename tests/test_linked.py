@@ -41,6 +41,7 @@ from app.analysis.linked import (
     unsupported_links,
     year_days,
 )
+from app.analysis.daily import month_points
 from app.analysis.operability import combine_limits, estimate_markov, workable_mask
 from app.bridge.markov_core import MarkovCore, MarkovCoreError, locate_library
 from app.models.activity import Activity, ExecutionMode, HsTpTable, Link, LinkKind
@@ -967,31 +968,46 @@ def test_the_downtime_table_is_written_as_percentages(tmp_path):
     np.testing.assert_allclose(back["95 % upper bound"], table.upper * 100.0)
 
 
-def test_the_monthly_diagnostics_are_written_as_twelve_rows(tmp_path):
-    """The CSV of the monthly frame: twelve months, the table's headers and digits."""
-    workability = np.linspace(0.0, 1.0, 12)
-    waiting = np.linspace(0.0, 11.0, 12)
-    deviation = np.full(12, 2.5)
+def test_the_monthly_analysis_is_written_one_row_per_point(tmp_path):
+    """The CSV of the monthly frame: a row per point, the table's headers and digits."""
+    points = month_points(3)  # 1st, 11th and 21st of a 31-day month
+    downtime = np.linspace(0.0, 35.0, 36).reshape(12, 3)
+    waiting = np.linspace(0.0, 11.0, 36).reshape(12, 3)
+    workability = np.full((12, 3), 87.5)
 
-    frame = monthly_frame(workability, waiting, deviation)
+    frame = monthly_frame(downtime, waiting, workability, points)
     assert list(frame.columns) == list(MONTHLY_HEADERS)
-    assert len(frame) == 12
-    # The month is spelled out in the file: a data file outlives an abbreviation.
-    assert list(frame[MONTHLY_HEADERS[0]]) == list(MONTH_NAMES)
+    assert len(frame) == 36  # twelve months of three points each
+    # The point is spelled out in the file: a data file outlives an abbreviation.
+    assert list(frame[MONTHLY_HEADERS[0]])[:3] == [
+        "1 January",
+        "11 January",
+        "21 January",
+    ]
+    assert frame[MONTHLY_HEADERS[0]].iloc[3] == "1 February"  # 28 days: 1, 10, 19
     assert frame[MONTHLY_HEADERS[1]].iloc[0] == pytest.approx(0.0)
-    assert frame[MONTHLY_HEADERS[1]].iloc[-1] == pytest.approx(1.0)
-    assert frame[MONTHLY_HEADERS[2]].iloc[-1] == pytest.approx(11.0)
-    assert frame[MONTHLY_HEADERS[3]].iloc[0] == pytest.approx(2.5)
+    assert frame[MONTHLY_HEADERS[1]].iloc[-1] == pytest.approx(35.0)
+    assert frame[MONTHLY_HEADERS[2]].iloc[0] == pytest.approx(0.0)
+    # The workability is written in percent, as its header says.
+    assert frame[MONTHLY_HEADERS[3]].iloc[0] == pytest.approx(87.5)
+    # A point no year answered is an empty cell, not a zero.
+    blank = downtime.copy()
+    blank[0, 0] = np.nan
+    gap = monthly_frame(blank, waiting, workability, points)
+    assert gap[MONTHLY_HEADERS[1]].isna().iloc[0]
 
-    target = write_csv_frame(frame, tmp_path / "monthly_install_turbine.csv")
+    target = write_csv_frame(frame, tmp_path / "monthly_project.csv")
     lines = target.read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "Month,Workability,Mean waiting (h),SD waiting (h)"
-    assert lines[1] == "January,0.0,0.0,2.5"
-    assert lines[-1] == "December,1.0,11.0,2.5"
+    assert lines[0] == "Month,Downtime (h),Window Waiting (h),Workability (%)"
+    assert lines[1] == "1 January,0.0,0.0,87.5"
+    assert lines[-1] == "21 December,35.0,11.0,87.5"
 
     # The columns are numbers, not text: a diagnostic file is read to be summed
     # and plotted, and every digit the table shows survives the round trip.
     back = pd.read_csv(target)
-    np.testing.assert_allclose(back[MONTHLY_HEADERS[1]], workability, atol=5e-4)
-    np.testing.assert_allclose(back[MONTHLY_HEADERS[2]], waiting, atol=5e-3)
+    np.testing.assert_allclose(back[MONTHLY_HEADERS[1]], downtime.ravel(), atol=5e-3)
+    np.testing.assert_allclose(back[MONTHLY_HEADERS[2]], waiting.ravel(), atol=5e-3)
     assert back[MONTHLY_HEADERS[1]].dtype.kind == "f"
+    # A grid whose point count does not match the days is refused by name.
+    with pytest.raises(ValueError):
+        monthly_frame(downtime[:, :2], waiting, workability, points)

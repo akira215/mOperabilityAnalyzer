@@ -28,7 +28,14 @@ from PySide6.QtWidgets import (
 from app import __version__
 from app.analysis import daily
 from app.analysis.exceedance import monthly_exceedance
-from app.analysis.linked import SimulationSettings, year_days
+from app.analysis.linked import (
+    DEFAULT_POINTS_PER_MONTH,
+    MAX_POINTS_PER_MONTH,
+    MIN_POINTS_PER_MONTH,
+    MONTHLY_HEADERS,
+    SimulationSettings,
+    year_days,
+)
 from app.bridge.markov_core import MarkovCoreError, locate_library
 from app.models.activity import Activity, HsTpTable, Link, LinkKind
 from app.models.sequence import TaskSequence
@@ -2583,10 +2590,23 @@ def test_downtime_tab_starts_empty(qapp):
     assert view.table.rowCount() == 0
     assert view.table.columnCount() == 4
     assert view.table.horizontalHeaderItem(0).text() == "Downtime (h)"
-    assert view.monthly_table.rowCount() == 12
+    # The monthly analysis: twelve months of three points each by default.
+    assert [box.title() for box in view.findChildren(QGroupBox)] == ["Monthly Analysis"]
+    assert view.monthly_table.rowCount() == 12 * DEFAULT_POINTS_PER_MONTH
     assert view.monthly_table.columnCount() == 4
-    assert view.monthly_table.horizontalHeaderItem(0).text() == "Month"
-    assert view.monthly_table.horizontalHeaderItem(1).text() == "Workability"
+    assert [
+        view.monthly_table.horizontalHeaderItem(column).text()
+        for column in range(view.monthly_table.columnCount())
+    ] == list(MONTHLY_HEADERS)
+    # With nothing run it still names the points it would report, and only them.
+    assert view.monthly_table.item(0, 0).text() == "1 January"
+    assert view.monthly_table.item(1, 0).text() == "11 January"
+    assert view.monthly_table.item(2, 0).text() == "21 January"
+    assert view.monthly_table.item(3, 0).text() == "1 February"
+    assert view.monthly_table.item(0, 1).text() == ""
+    assert view.percentile_combo.currentText() == "P50"
+    assert view.percentile_combo.isEnabled() is False
+    assert view.op_combo.count() == 0
     # The monthly frame carries its own two buttons, and both wait for a run.
     assert view.monthly_export_button.text() == "Export table as..."
     assert view.daily_button.text() == "Show graph"
@@ -2616,7 +2636,17 @@ def test_downtime_tab_lists_the_operations_of_the_sequence(qapp):
         "Export cable",
         "Install turbine",
     ]
-    assert view.op_combo.currentText() == "Install turbine"
+    # The monthly analysis offers the whole project first, then every operation.
+    assert [view.op_combo.itemText(i) for i in range(view.op_combo.count())] == [
+        "Full project",
+        "Export cable",
+        "Install turbine",
+    ]
+    assert view.op_combo.currentText() == "Full project"
+    # The scope can be picked before a run: the table then says which points it
+    # would report. The percentile needs numbers, so it waits.
+    assert view.op_combo.isEnabled() is True
+    assert view.percentile_combo.isEnabled() is False
     assert view.settings.step_minutes == 60  # the interval of the file
     assert view.table.rowCount() == 0
     # Calling it again with the very same inputs leaves the tab as it is.
@@ -2652,13 +2682,14 @@ def test_downtime_tab_lists_a_parallel_group_as_one_operation(qapp):
         "Project duration",
         "Export cable + Install turbine",
     ]
-    assert view.op_combo.count() == 1
-    assert view.op_combo.currentText() == "Export cable + Install turbine"
+    assert view.op_combo.count() == 2
+    assert view.op_combo.currentText() == "Full project"
 
     # Breaking the group puts the two tasks back as operations of their own.
     view.set_inputs(series, TaskSequence(_downtime_tasks()))
     assert view.curve_combo.count() == 4
-    assert view.op_combo.currentText() == "Install turbine"
+    assert view.op_combo.count() == 3
+    assert view.op_combo.itemText(2) == "Install turbine"
     window.close()
 
 
@@ -2694,15 +2725,66 @@ def test_downtime_tab_runs_the_sequence(qapp, monkeypatch):
     assert "Core library:" in view.log.toPlainText()
     assert "thesis" not in view.log.toPlainText().lower()
     assert "Install turbine" in view.log.toPlainText()
-    # The monthly table follows the operation picker: the second task only ever
-    # runs in April (inside the influence period), the first one waits in
-    # February, which its own workability shows.
-    april = view.monthly_table.item(3, 1).text()
-    assert april == "1.000"
-    assert view.monthly_table.item(0, 1).text() == "0.000"  # no January steps
+    # The monthly analysis reads the same run at the points the settings name:
+    # twelve months of three days, every cell a percentile of that one day.
+    def cell(row, column):
+        return view.monthly_table.item(row, column).text()
+
+    assert view.monthly_table.rowCount() == 12 * DEFAULT_POINTS_PER_MONTH
+    assert cell(0, 0) == "1 January"
+    assert cell(1, 0) == "11 January"
+    assert cell(2, 0) == "21 January"
+    assert cell(3, 0) == "1 February"  # February has 28 days: 1, 10, 19
+    values = view.monthly_values()
+    assert values is not None
+    for row in range(view.monthly_table.rowCount()):
+        for column, header in enumerate(MONTHLY_HEADERS[1:], start=1):
+            assert cell(row, column) == f"{values[header].ravel()[row]:.2f}"
+    # January is workable for the whole project; February blows 25 m/s, and the
+    # 3 m sea state of April is above what "Install turbine" can work in.
+    assert [cell(row, 3) for row in range(3)] == ["100.00", "100.00", "100.00"]
+    assert [cell(row, 3) for row in range(3, 6)] == ["0.00", "0.00", "0.00"]
+    assert [cell(row, 3) for row in range(9, 12)] == ["0.00", "0.00", "0.00"]
+    # The downtime of a January start is not zero: the run carries on into
+    # February, where the cable cannot be laid.
+    assert float(cell(0, 1)) > 0.0
+
+    # Another scope is another column of the same run: "Export cable" can lay
+    # cable in April, and it is the February wind that stops it.
+    view.op_combo.setCurrentIndex(1)  # "Export cable"
+    assert [cell(row, 3) for row in range(9, 12)] == ["100.00", "100.00", "100.00"]
+    assert [cell(row, 3) for row in range(3, 6)] == ["0.00", "0.00", "0.00"]
+
+    # Another percentile is another column of the same table, not another run: the
+    # table asks for the level on screen and shows what comes back.
+    median = [cell(row, 1) for row in range(view.monthly_table.rowCount())]
+    waiting = [cell(row, 2) for row in range(view.monthly_table.rowCount())]
+    asked = []
+    original = view.monthly_values
+
+    def spy(scope=0, level=50.0):
+        """Record what the table asks for, then answer as the tab would."""
+        asked.append((scope, level))
+        return original(scope, level)
+
+    monkeypatch.setattr(view, "monthly_values", spy)
+    view.percentile_combo.setCurrentIndex(
+        list(daily.DAILY_PERCENTILES).index(90.0)
+    )
+    assert view.monthly_level() == 90.0
+    assert asked[-1] == (1, 90.0)  # the scope and the level on screen
+    top = [cell(row, 1) for row in range(view.monthly_table.rowCount())]
+    p90 = view.monthly_values(1, 90.0)[MONTHLY_HEADERS[1]].ravel()
+    assert top == [f"{value:.2f}" for value in p90]
+    assert all(float(high) >= float(mid) for high, mid in zip(top, median))
+    # The hindcast has one year, so its percentiles sit on each other here.
+    assert [cell(row, 2) for row in range(view.monthly_table.rowCount())] == waiting
     view.op_combo.setCurrentIndex(0)
-    assert view.monthly_table.item(0, 1).text() == "1.000"  # January is workable
-    assert view.monthly_table.item(1, 1).text() == "0.000"  # February is not
+    assert asked[-1] == (0, 90.0)
+    view.percentile_combo.setCurrentIndex(
+        list(daily.DAILY_PERCENTILES).index(50.0)
+    )
+    assert asked[-1] == (0, 50.0)
 
     # Another curve is the same run: no new simulation, a new table.
     view.curve_combo.setCurrentIndex(3)  # the second operation
@@ -2788,12 +2870,20 @@ def test_the_simulation_settings_hold_a_run_with_help_on_every_entry(qapp):
         assert dialog.runs_spin.value() == 1
         assert dialog.runs_spin.minimum() == 1
         assert dialog.runs_spin.maximum() == 24
+        assert dialog.points_spin.value() == DEFAULT_POINTS_PER_MONTH
+        assert dialog.points_spin.minimum() == MIN_POINTS_PER_MONTH
+        assert dialog.points_spin.maximum() == MAX_POINTS_PER_MONTH
+        assert dialog.points_spin.suffix() == " point(s) a month"
         assert dialog.settings() == SimulationSettings()
 
         # The hint counts the runs and names the hours before the user agrees.
         assert "365 run(s)" in dialog.info_label.text()
         assert "at 00:00" in dialog.info_label.text()
         assert "1000 simulated year(s)" in dialog.info_label.text()
+        # The analysis is 12 points a year per point a month.
+        assert "36 point(s) a year" in dialog.info_label.text()
+        dialog.points_spin.setValue(12)
+        assert "144 point(s) a year" in dialog.info_label.text()
         dialog.runs_spin.setValue(2)
         assert "730 run(s)" in dialog.info_label.text()
         assert "00:00 and 12:00" in dialog.info_label.text()
@@ -2809,6 +2899,7 @@ def test_the_simulation_settings_hold_a_run_with_help_on_every_entry(qapp):
             dialog.step_spin,
             dialog.linked_check,
             dialog.runs_spin,
+            dialog.points_spin,
         ):
             assert widget.toolTip()
             label = dialog.form.labelForField(widget)
@@ -2820,7 +2911,11 @@ def test_the_simulation_settings_hold_a_run_with_help_on_every_entry(qapp):
         dialog.linked_check.setChecked(False)
         dialog.runs_spin.setValue(3)
         assert dialog.settings() == SimulationSettings(
-            years=500, step_minutes=180, linked=False, runs_per_day=3
+            years=500,
+            step_minutes=180,
+            linked=False,
+            runs_per_day=3,
+            points_per_month=12,
         )
     finally:
         dialog.close()
@@ -2871,6 +2966,7 @@ def test_the_settings_follow_the_record_and_a_restored_run(qapp):
         "step_minutes": 60,
         "linked": False,
         "curve": 0,
+        "points_per_month": 6,
         "hours": [0, 12],
         "runs": 730,
         "n_ops": 2,
@@ -2892,8 +2988,26 @@ def test_the_settings_follow_the_record_and_a_restored_run(qapp):
     ]
     assert view.set_run(restored) is True
     assert view.settings == SimulationSettings(
-        years=25, step_minutes=60, linked=False, runs_per_day=2
+        years=25, step_minutes=60, linked=False, runs_per_day=2, points_per_month=6
     )
+    # The file's own resolution comes back with it, and shapes the empty table.
+    assert view.points_per_month() == 6
+    assert view.monthly_table.rowCount() == 12 * 6
+    assert view.monthly_table.item(0, 0).text() == "1 January"
+    assert view.monthly_table.item(1, 0).text() == "6 January"  # 31 days in six
+    assert view.monthly_table.item(0, 1).text() == ""
+
+    # A file written before the monthly analysis carries no resolution: it gets
+    # the default, and a hand-edited one outside 1 ... 20 is clamped.
+    del restored["points_per_month"]
+    assert view.set_run(restored) is True
+    assert view.settings.points_per_month == DEFAULT_POINTS_PER_MONTH
+    restored["points_per_month"] = 99
+    assert view.set_run(restored) is True
+    assert view.settings.points_per_month == MAX_POINTS_PER_MONTH
+    restored["points_per_month"] = 0
+    assert view.set_run(restored) is True
+    assert view.settings.points_per_month == MIN_POINTS_PER_MONTH
     window.close()
 
 
@@ -3309,9 +3423,9 @@ def test_a_refused_run_closes_the_downtime_graph_and_a_new_plan_keeps_it(
     window.close()
 
 
-# -- the monthly diagnostics as a file, and the daily graph -------------------
+# -- the monthly analysis as a file, and the daily graph ----------------------
 @needs_core
-def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch):
+def test_the_monthly_analysis_is_exported_as_csv(qapp, tmp_path, monkeypatch):
     window = MainWindow()
     view = window.downtime_view
     first, second = _downtime_tasks()
@@ -3319,16 +3433,16 @@ def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch
     messages = []
     view.statusMessage.connect(messages.append)
 
-    # Nothing to export before a run; the proposal is named after the operation.
+    # Nothing to export before a run; the proposal is named after the scope.
     assert view.monthly_export_button.isEnabled() is False
     assert view._export_monthly() is None
-    assert view._default_monthly_path().name == "monthly_install_turbine.csv"
+    assert view._default_monthly_path().name == "monthly_project.csv"
 
     view.settings.years = 50
     assert view._sweep(1) is True
     assert view.monthly_export_button.isEnabled() is True
 
-    target = tmp_path / "monthly_install_turbine.csv"
+    target = tmp_path / "monthly_project.csv"
     monkeypatch.setattr(
         QFileDialog,
         "getSaveFileName",
@@ -3336,31 +3450,41 @@ def test_the_monthly_diagnostics_are_exported_as_csv(qapp, tmp_path, monkeypatch
     )
     assert view._export_monthly() == target
     assert messages == [
-        f"Exported the monthly diagnostics of Install turbine to {target.name}."
+        f"Exported the monthly analysis of Full project at P50 to {target.name}."
     ]
     assert view._export_dir == tmp_path
 
     frame = pd.read_csv(target)
-    assert list(frame.columns) == [
-        "Month",
-        "Workability",
-        "Mean waiting (h)",
-        "SD waiting (h)",
-    ]
-    assert len(frame) == 12  # one row per month, no index column
-    assert frame["Month"].iloc[3] == "April"  # spelled out, not the table's "Apr"
+    assert list(frame.columns) == list(MONTHLY_HEADERS)
+    assert len(frame) == 12 * DEFAULT_POINTS_PER_MONTH  # no index column
+    assert frame["Month"].iloc[0] == "1 January"
+    assert frame["Month"].iloc[1] == "11 January"  # spelled out, not a bare "Jan"
+    assert frame["Month"].iloc[3] == "1 February"
     # The numbers written are the ones on screen, digit for digit.
-    for row in range(12):
-        assert f"{frame['Workability'].iloc[row]:.3f}" == (
-            view.monthly_table.item(row, 1).text()
-        )
-        for column, name in ((2, "Mean waiting (h)"), (3, "SD waiting (h)")):
-            assert f"{frame[name].iloc[row]:.2f}" == (
+    for row in range(len(frame)):
+        for column, header in enumerate(MONTHLY_HEADERS[1:], start=1):
+            assert f"{frame[header].iloc[row]:.2f}" == (
                 view.monthly_table.item(row, column).text()
             )
-    # The second task only ever runs in April, so its own file differs.
-    view.op_combo.setCurrentIndex(0)  # "Export cable"
+
+    # Another scope and another percentile are other numbers of the same run.
+    view.op_combo.setCurrentIndex(1)  # "Export cable"
     assert view._default_monthly_path() == tmp_path / "monthly_export_cable.csv"
+    view.percentile_combo.setCurrentIndex(list(daily.DAILY_PERCENTILES).index(90.0))
+    taller = tmp_path / "monthly_export_cable_p90.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(taller), "CSV files (*.csv)"),
+    )
+    assert view._export_monthly() == taller
+    assert messages[-1] == (
+        f"Exported the monthly analysis of Export cable at P90 to {taller.name}."
+    )
+    # P90 is never below P50 of the same points: the file is the percentile asked
+    # for, not the median relabelled.
+    p50 = view.monthly_values(1, 50.0)[MONTHLY_HEADERS[2]].ravel()
+    assert (pd.read_csv(taller)[MONTHLY_HEADERS[2]].to_numpy() >= p50 - 1e-9).all()
 
     # Cancelling writes nothing, and the next dialog opens where the last one did.
     monkeypatch.setattr(
@@ -3426,17 +3550,22 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
         )
         assert _swatch_color(dialog.checkboxes["P90"]) == daily_chart.CURVE_COLORS[90.0]
 
-        # One point per day of the model's year: 365 of them, no 29 February.
+        # One point per point of the year: twelve months of the default three.
         curves = view.daily_curves(daily.DOWNTIME_METRIC, 0)
         assert curves.label == daily.PROJECT_LABEL
         assert curves.source == "the 50 simulated year(s) of the 00:00 run of every day"
+        assert curves.points_per_month == DEFAULT_POINTS_PER_MONTH
+        assert curves.points == daily.points_of_year(DEFAULT_POINTS_PER_MONTH)
+        assert len(curves.points) == 12 * DEFAULT_POINTS_PER_MONTH
         for series in dialog.curve_series.values():
-            assert series.count() == daily.DAY_COUNT
+            assert series.count() == len(curves.points)
+        # The x axis is the days of those points, and the y axis their percentile.
         np.testing.assert_allclose(
-            [point.x() for point in median.points()], curves.days
+            [point.x() for point in median.points()],
+            np.asarray(curves.points) - 1.0,
         )
         np.testing.assert_allclose(
-            [point.y() for point in median.points()], curves.curve(50.0)
+            [point.y() for point in median.points()], curves.drawn(50.0)[1]
         )
         # The six curves are ordered, and the band between them is the spread.
         p25 = np.array([point.y() for point in dialog.curve_series["P25"].points()])
@@ -3462,7 +3591,7 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
         task = view.daily_curves(daily.DOWNTIME_METRIC, 1)
         assert task.label == "Export cable"
         np.testing.assert_allclose(
-            [point.y() for point in median.points()], task.curve(50.0)
+            [point.y() for point in median.points()], task.drawn(50.0)[1]
         )
         # A scope past the last task falls back to the whole project.
         assert view.daily_curves(daily.DOWNTIME_METRIC, 99).label == (
@@ -3479,22 +3608,27 @@ def test_the_daily_graph_draws_six_percentiles_of_every_day(qapp, monkeypatch):
         assert dialog.axis_y.tickCount() == daily_chart.PERCENT_TICK_COUNT
         share = view.daily_curves(daily.WORKABILITY_METRIC, 1)
         assert share.source == "the 1 year(s) of the hindcast"
+
+        def point_value(curve, month, day):
+            """``curve``'s P50 at the point of ``month`` nearest ``day``."""
+            days = daily.month_points(curve.points_per_month)[month - 1]
+            day = min(days, key=lambda candidate: abs(candidate - day))
+            return curve.curve(50.0)[daily.day_number(month, day) - 1]
+
         # The record has one year, so the six curves sit on it: February blows at
         # 25 m/s and April carries a 3 m sea state, so the task cannot work then.
-        february = daily.day_number(2, 15) - 1
-        july = daily.day_number(7, 1) - 1
-        assert share.curve(50.0)[february] == pytest.approx(0.0)
-        assert share.curve(50.0)[july] == pytest.approx(100.0)
+        assert point_value(share, 2, 15) == pytest.approx(0.0)
+        assert point_value(share, 7, 1) == pytest.approx(100.0)
         np.testing.assert_allclose(
-            [point.y() for point in median.points()], share.curve(50.0)
+            [point.y() for point in median.points()], share.drawn(50.0)[1]
         )
 
         # Waiting time is the third metric, and it grows through a storm.
         dialog.metric_combo.setCurrentIndex(1)  # window waiting
         assert dialog.axis_y.titleText() == daily.WAITING_METRIC
         waiting = view.daily_curves(daily.WAITING_METRIC, 1)
-        assert waiting.curve(50.0)[july] == pytest.approx(0.0)
-        assert waiting.curve(50.0)[daily.day_number(2, 28) - 1] > 0.0
+        assert point_value(waiting, 7, 1) == pytest.approx(0.0)
+        assert point_value(waiting, 2, 20) > 0.0
 
         # One curve can be hidden, and a redraw keeps that choice.
         dialog.checkboxes["P90"].setChecked(False)
@@ -3561,6 +3695,28 @@ def test_the_strip_names_the_settings_that_moved_since_the_run(qapp):
     view.settings.years = 50
     assert view.run_simulation() is True
     assert view._stale_banner.isHidden() is True  # the table is the run it describes
+
+    # *Points per month* is the analysis's resolution, not the run's: another
+    # number re-reads the table on the spot and never asks for a simulation.
+    assert view.monthly_table.rowCount() == 12 * DEFAULT_POINTS_PER_MONTH
+    view.set_settings(
+        SimulationSettings(
+            years=50,
+            step_minutes=60,
+            linked=True,
+            runs_per_day=1,
+            points_per_month=12,
+        )
+    )
+    assert view._stale_banner.isHidden() is True
+    assert view.monthly_table.rowCount() == 12 * 12
+    assert view.monthly_table.item(1, 0).text() == "3 January"  # 31 days in twelve
+    assert view.monthly_table.item(1, 1).text() != ""
+    view.set_settings(
+        SimulationSettings(years=50, step_minutes=60, linked=True, runs_per_day=1)
+    )
+    assert view._stale_banner.isHidden() is True
+    assert view.monthly_table.rowCount() == 12 * DEFAULT_POINTS_PER_MONTH
 
     # The settings dialog's OK writes the settings in one go: the table the analyst
     # is reading stays, and the strip names every control that moved, in the tab's
