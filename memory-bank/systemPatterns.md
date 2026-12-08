@@ -55,8 +55,16 @@ Layered, with the heavy computation isolated from the UI:
 - **The CSV layout is data**: `CsvLayout(header_row, first_data_row)` is chosen from the first 10 lines
   and stored per path, the names come from the header line separately, and the columns are **user-bound**
   (`column_map`; detection only seeds the dropdowns).
-- **A gap is filled on the record's own step, by two methods**: up to `SMALL_GAP_HOURS` (24) by a clipped
+- **A gap is filled on the record's own step, by two methods**: up to `SMALL_GAP_HOURS` (24) by a
   not-a-knot spline, wider from the same day and hour of **other years**; a hole they miss is a ramp.
+- **No fill or interpolating method invents a negative value**: Hs / Tp / wind / current cannot be below
+  zero, so `resample_hourly` (the invented hours) and **all three fill methods** - the small-gap spline,
+  the wide-gap borrow from other years, and the ramp - read through `_tangential_floor`
+  (`_non_negative_width` = `NON_NEGATIVE_BLEND` × the quantity's magnitude): a negative sample becomes
+  0 and the curve eases onto it with a zero slope (a cubic shoulder), so a calm **tangentially reaches
+  0** instead of ringing negative. The borrow can sum below zero (a slot mean plus a negative anomaly
+  ramp), so it is floored too. Measured samples are untouched - only *Remove Negatives* clears a
+  measured negative.
 - **The record on screen is a derivation of the one parsed frame**: `_fill_gaps` / `_hourly` rebuild it
   in the tab's one refresh path and `_excluded_rows` is the only way a row leaves (`uiPatterns.md`).
 - **Model/view for anything large**: the preview, the range table and the Hs-Tp table are

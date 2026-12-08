@@ -15,7 +15,8 @@
   mode), so tab 5 lists one curve `A + B`; no core change. Type 2 (figure 6.11) is still open.
 - **Metocean model + preparation** (`models/metocean.py`) - CSV layout and column binding, alias
   detection, validation, `interp_spline` (not-a-knot cubic), `resample_hourly` and the gap filler
-  (`gap_fill_refusal`: <= 24 h splined, wider from other years).
+  (`gap_fill_refusal`: <= 24 h splined, wider from other years); invented values are floored at 0
+  tangentially (`_tangential_floor`), so no fill or spline invents a negative Hs / Tp / wind / current.
 - **Activity model** (`models/activity.py`, `models/sequence.py`) - `HsTpTable` (validated grid,
   `band_indices`), `Activity` (uid, mode, duration, stop costs, limits, uid-keyed `links`) and
   `TaskSequence` (four relations, cycle refusal, `SEQUENCE_VERSION = 1`).
@@ -137,10 +138,11 @@
 ## Known Issues / Notes
 
 - **The NOAA hindcast carries NDBC's 99.0 sentinels as measurements**: 2 250 samples hold Hs = Tp =
-  99.0, so percentiles above P99 read 99.0; the hourly export's spline also invents **1 520 rows below
-  zero** (a not-a-knot cubic overshoots a sharp peak) - *Remove Negatives* drops them, and the 353
-  gaps they leave need *Fill gaps*. *Remove above* (Hs, 99 m) is the one press that drops the sentinels
-  themselves, which is what the P99+ percentiles of that record are reading.
+  99.0, so percentiles above P99 read 99.0. *Remove above* (Hs, 99 m) is the one press that drops the
+  sentinels themselves, which is what the P99+ percentiles of that record are reading. The hourly
+  export's spline no longer invents rows below zero (resample and fill floor invented samples at 0
+  tangentially, `_tangential_floor`); the record's own **measured** negative waves still need *Remove
+  Negatives*.
 - **The chains are first order, and the thesis's were not**: its order test (appendix C.3.1) kept
   order 6, so a curve here is lower than the thesis's where the window is rare (A: 78 / 324 / 352 h at
   P50 / P90 / P95). Teaching `estimate_markov` and `model.cpp` a higher order is the open item.
