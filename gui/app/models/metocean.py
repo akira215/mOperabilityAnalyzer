@@ -980,6 +980,62 @@ def _hours_since_start(timestamps) -> np.ndarray:
     return (values - values[0]) / 3600.0
 
 
+# -- keeping an invented value out of the negative ----------------------------
+#
+# A height, a period and a speed cannot be below zero, yet a not-a-knot cubic
+# through a hindcast rings: where a calm sits between two heavier seas its invented
+# samples can dip under zero (the NOAA hourly grid invented 1 520 of them). A spline
+# through the record must never *invent* a negative value - only the measured
+# samples may be negative, and those are what *Remove Negatives* is for. So the
+# invented values are read through a floor at zero, and instead of being cut off on
+# the line the curve reaches it *tangentially*: over a thin band it eases onto zero
+# with a zero slope, so a calm stretch touches the axis and comes back up without a
+# corner.
+
+#: How wide, as a fraction of a quantity's own magnitude, the easing band onto zero
+#: is. Thin on purpose: a value well above zero is left exactly as the spline made
+#: it, and only the samples right at the floor are eased.
+NON_NEGATIVE_BLEND = 1e-3
+
+
+def _tangential_floor(values: np.ndarray, width: float) -> np.ndarray:
+    """``values`` with their negative part rounded up onto 0, tangentially.
+
+    A value at or above ``width`` comes back unchanged; a negative one is 0; and
+    between the two a cubic Hermite shoulder ``width * t**2 * (2 - t)`` (``t =
+    value / width``) joins them, which meets the plain value with slope 1 at
+    ``width`` and the zero line with slope 0 at 0. So a flattened stretch is not a
+    hard clip with a corner: the curve eases down onto 0, touches it and eases back
+    up - the "reach zero tangentially" a sea state needs. ``width <= 0`` is a plain
+    clamp, and a NaN (a missing measurement) is left as it is.
+    """
+    values = np.asarray(values, dtype=float)
+    floored = np.maximum(values, 0.0)  # below zero -> 0, everything else kept
+    if width > 0.0:
+        band = (values > 0.0) & (values < width)
+        if np.any(band):
+            t = values[band] / width
+            floored[band] = width * t * t * (2.0 - t)
+    return floored
+
+
+def _non_negative_width(values: Optional[np.ndarray]) -> float:
+    """The easing band :func:`_tangential_floor` uses for one quantity.
+
+    A thin fraction (:data:`NON_NEGATIVE_BLEND`) of the quantity's largest measured
+    magnitude, so the band is in the units of the physics - metres for Hs, seconds
+    for Tp, m/s for the speeds - and small beside every real sea. 0 (a plain clamp)
+    for a quantity the file does not carry, or one with no finite sample.
+    """
+    if values is None:
+        return 0.0
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    if finite.size == 0:
+        return 0.0
+    return NON_NEGATIVE_BLEND * float(np.max(np.abs(finite)))
+
+
 def can_resample_hourly(series: Optional[MetoceanSeries]) -> bool:
     """True when :func:`resample_hourly` would put ``series`` on an hourly grid.
 
@@ -1040,9 +1096,19 @@ def resample_hourly(series: MetoceanSeries) -> MetoceanSeries:
     x = _hours_since_start(timestamps)
     xi = _hours_since_start(grid)
     interpolated = {}
+    # Only the invented hours can be pushed below zero, so only they are floored;
+    # every measured sample is put back exactly as the file has it.
+    stride = int(round(interval / HOURLY))
     for name in OPTIONAL_FIELDS:
         values = getattr(series, name)
-        interpolated[name] = None if values is None else interp_spline(x, values, xi)
+        if values is None:
+            interpolated[name] = None
+            continue
+        floored = _tangential_floor(
+            interp_spline(x, values, xi), _non_negative_width(values)
+        )
+        floored[::stride] = values  # measured samples stay exactly what they were
+        interpolated[name] = floored
 
     invented = len(grid) - len(series)
     issues = list(series.issues)
@@ -1051,7 +1117,7 @@ def resample_hourly(series: MetoceanSeries) -> MetoceanSeries:
             "warning",
             f"Resampled from a {interval_text(interval)} record to a 1 h grid by cubic "
             f"spline: {invented} of the {len(grid)} samples are interpolated, not "
-            "measured, and the source file is unchanged.",
+            "measured and kept at or above zero, and the source file is unchanged.",
         )
     )
     return MetoceanSeries(
@@ -1536,30 +1602,51 @@ def fill_gaps(series: MetoceanSeries) -> tuple[MetoceanSeries, str]:
         measured = np.asarray(measured, dtype=float)
         merged = np.empty(len(timestamps))
         merged[offsets] = measured
+        # The zero-easing band for this quantity, shared by every method below.
+        floor_width = _non_negative_width(measured)
         if small_slots.size:
-            merged[small_slots] = interp_spline(x, measured, xi)
-            # A cubic through a near-discontinuity rings: the samples two steps
-            # outside a hole can throw the invented ones hundreds of metres past both
-            # of its ends (a 1.1 m and a 0.8 m sample beside a 99.0 m sentinel gave
-            # -293 m across a 19 h hole of the NOAA record). What is between them is
-            # all a filler can claim to know, so each hole stays inside its bracket.
+            # The invented samples are floored at zero on a tangential shoulder, so a
+            # calm stretch touches 0 and never rings below it (_tangential_floor).
+            merged[small_slots] = _tangential_floor(
+                interp_spline(x, measured, xi), floor_width
+            )
+            # A cubic through a near-discontinuity also rings *up*: the samples two
+            # steps outside a hole can throw the invented ones hundreds of metres past
+            # both of its ends (a 1.1 m and a 0.8 m sample beside a 99.0 m sentinel gave
+            # -293 m across a 19 h hole of the NOAA record). Each hole is capped by the
+            # higher of its two ends, and a bracket that is itself positive keeps its
+            # lower end too - but a bracket touching or crossing zero keeps the
+            # tangential floor, so 0 is reached smoothly, not cut off on the line.
             for gap, first in small_holes:
                 ends = measured[[gap.position - 1, gap.position]]
-                merged[first : first + gap.missing] = np.clip(
-                    merged[first : first + gap.missing], ends.min(), ends.max()
-                )
+                low, high = ends.min(), ends.max()
+                hole = merged[first : first + gap.missing]
+                if low > 0.0:
+                    hole = np.clip(hole, low, high)
+                else:
+                    hole = np.minimum(hole, high)
+                merged[first : first + gap.missing] = hole
         # The record's other years, folded onto the slots of a year: what it holds
         # at each day of the year and hour, this year included at the seams.
         season = _season_of(grid_keys[offsets], measured)
         for gap, first in borrowed:
-            merged[first : first + gap.missing] = _borrowed_values(
-                season, grid_keys, gap, first, measured
+            # A borrowed sample is the other years' mean for the slot plus a ramp
+            # between the two measured ends' own anomalies. Where that mean is small
+            # and the ramp runs negative the sum dips below zero, so borrowed values
+            # are floored at 0 too - the same tangential shoulder the spline uses.
+            merged[first : first + gap.missing] = _tangential_floor(
+                _borrowed_values(season, grid_keys, gap, first, measured), floor_width
             )
         for gap, first in ramped:
+            # A line between two measured ends cannot fall below both of them, but a
+            # negative measured end (bad data kept for *Remove Negatives*) could still
+            # put the bridge below zero, so it is floored like the rest.
             left = measured[gap.position - 1]
             right = measured[gap.position]
             share = np.arange(1, gap.missing + 1) / (gap.missing + 1)
-            merged[first : first + gap.missing] = left + (right - left) * share
+            merged[first : first + gap.missing] = _tangential_floor(
+                left + (right - left) * share, floor_width
+            )
         filled[name] = merged
 
     # The gap *error* the record came with is replaced by what was actually done.

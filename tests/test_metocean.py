@@ -21,6 +21,7 @@ from app.models.metocean import (
     interp_spline,
     interval_text,
     numeric_statistics,
+    _tangential_floor,
     read_columns,
     read_csv_frame,
     read_head_lines,
@@ -615,6 +616,36 @@ def test_interp_spline_checks_its_arguments():
         interp_spline(np.zeros((2, 2)), np.zeros((2, 2)), np.array([0.5]))
 
 
+def test_the_tangential_floor_reaches_zero_without_a_kink():
+    """An invented value below zero is eased onto 0, not cut off on the line.
+
+    The floor leaves a value at or above the band exactly as it is, turns a negative
+    one into 0, and joins the two with a cubic shoulder that leaves 0 with a zero
+    slope - so a calm stretch touches the axis and comes back up without a corner.
+    """
+    width = 0.5
+    values = np.array([-3.0, -0.1, 0.0, 0.05, 0.25, 0.5, 0.9, 4.0])
+    floored = _tangential_floor(values, width)
+    assert floored.min() >= 0.0
+    # Negative and exactly-zero samples sit on the floor; a value at or above the
+    # band is untouched.
+    np.testing.assert_array_equal(floored[:3], 0.0)
+    np.testing.assert_allclose(floored[values >= width], values[values >= width])
+    # The shoulder is monotonic and leaves 0 with a zero slope: near the floor the
+    # curve grows quadratically, so f(2 d) / f(d) -> 4 as d -> 0.
+    shoulder = _tangential_floor(np.linspace(0.0, width, 21), width)
+    assert np.all(np.diff(shoulder) >= 0.0)
+    d = 1e-4
+    small = _tangential_floor(np.array([d, 2.0 * d]), width)
+    assert small[0] >= 0.0 and small[1] / small[0] == pytest.approx(4.0, rel=1e-3)
+    # A NaN (a missing measurement) is a hole, not a negative, and a band of 0 width
+    # is just max(value, 0).
+    assert np.isnan(_tangential_floor(np.array([np.nan]), width)[0])
+    np.testing.assert_array_equal(
+        _tangential_floor(values, 0.0), np.maximum(values, 0.0)
+    )
+
+
 def test_resample_hourly_puts_a_coarse_record_on_the_hourly_grid():
     """Five six-hourly samples become the 25 hours they span, on the same curve."""
     cubic = lambda t: 1.0 + 0.5 * t - 0.01 * t**2 + 0.001 * t**3  # noqa: E731
@@ -720,6 +751,26 @@ def test_resample_hourly_refuses_what_it_cannot_do():
     with pytest.raises(MetoceanFormatError, match="not a whole number of hours"):
         resample_hourly(ninety)
 
+
+def test_resample_hourly_never_invents_a_negative_value():
+    """A spline through a calm rings below zero; the invented hours are floored.
+
+    Hs, Tp, wind and current cannot be negative, but a not-a-knot cubic between two
+    heavier seas and a flat calm overshoots under the still-water line. The invented
+    hours are eased onto 0 (a tangential floor); the measured ones stay exact.
+    """
+    values = np.array([6.0, 6.0, 0.0, 0.0, 6.0, 6.0])
+    series = _coarse_series(6, 6, values)
+    # The spline by itself dips below zero - which is what must not reach the grid.
+    raw = interp_spline(np.arange(0.0, 36.0, 6.0), values, np.arange(0.0, 31.0))
+    assert raw.min() < 0.0
+
+    hourly = resample_hourly(series)
+    assert hourly.hs.min() >= 0.0
+    # The measured samples are still reproduced exactly, negatives or not.
+    np.testing.assert_allclose(hourly.hs[::6], values, atol=1e-12)
+    # The calm touches the floor rather than stopping short of it.
+    assert hourly.hs.min() == pytest.approx(0.0, abs=1e-12)
 
 
 # -- filling the gaps in a record (roadmap §3) --------------------------------
@@ -868,6 +919,44 @@ def test_a_wide_hole_is_taken_from_the_records_other_years():
     assert "at the same day of the year and the same hour" in filled.issues[0].message
 
 
+def test_a_borrowed_wide_hole_never_invents_a_negative_value():
+    """The other-years method can sum below zero; the fill floors it there too.
+
+    A borrowed sample is the other years' mean for the slot plus a ramp between the
+    two measured ends' anomalies. Where that slot mean is small and the seam
+    anomalies are strongly negative the sum runs below zero - here to -0.7 m under a
+    0.9 m climatology - and must reach the grid as 0, never a negative Hs.
+    """
+    grid = pd.date_range("2019-01-01", "2021-12-31 18:00", freq="6h")
+    keep = ~((grid >= pd.Timestamp("2020-06-01")) & (grid < pd.Timestamp("2020-06-04")))
+    before = pd.Timestamp("2020-06-01") - pd.Timedelta(hours=6)
+    after = pd.Timestamp("2020-06-04")
+    seams = {
+        (before.month, before.day, before.hour),
+        (after.month, after.day, after.hour),
+    }
+    values = np.array(
+        [0.9 if (t.year != 2020 and (t.month, t.day, t.hour) in seams) else 0.1 for t in grid],
+        dtype=float,
+    )
+    series = MetoceanSeries(
+        timestamps=grid[keep], hs=values[keep], tp=None, wind_speed=None
+    )
+    (gap,) = find_gaps(series)
+    assert gap.is_wide is True
+
+    filled, report = fill_gaps(series)
+    assert "taken from the record's other years" in report
+    # Without the floor the interior would be the borrow's -0.7 m; it is 0 instead.
+    in_hole = (filled.timestamps >= pd.Timestamp("2020-06-01")) & (
+        filled.timestamps < pd.Timestamp("2020-06-04")
+    )
+    assert filled.hs[in_hole].min() == 0.0
+    assert filled.hs.min() >= 0.0
+    # The measured samples are untouched.
+    assert filled.hs[0] == values[keep][0]
+
+
 def test_a_wide_hole_no_other_year_covers_is_a_straight_line():
     """A record shorter than a year has no other years to borrow: a line joins it."""
     stamps = pd.DatetimeIndex(
@@ -948,6 +1037,30 @@ def test_a_two_hour_step_is_one_hour_of_missing_time():
     assert filled.has_errors is False
     assert "Filled 1 gap(s)" in report
     assert filled.hs[2] == pytest.approx(3.0)  # the quadratic through the samples
+
+
+def test_filling_a_small_gap_never_invents_a_negative_value():
+    """The fill floors its invented samples at 0, even beside a negative end.
+
+    A negative measured sample is left for *Remove Negatives*, but the samples the
+    fill invents may never go below zero: here the spline rings to about -5.5 m
+    beside a -1.0 m measured sample, and the invented hour is floored to 0 instead.
+    """
+    values = np.array([6.0, 6.0, -1.0, 6.0, 6.0, 6.0])
+    timestamps = pd.date_range("2020-01-01", periods=6, freq="h")
+    keep = [0, 2, 3, 4, 5]  # hour 1 is missing, between a 6.0 and a -1.0 sample
+    series = MetoceanSeries(
+        timestamps=timestamps[keep], hs=values[keep], tp=None, wind_speed=None
+    )
+    (gap,) = find_gaps(series)
+    assert gap.missing == 1 and gap.is_wide is False
+    # The spline alone would dip well below zero here.
+    raw = interp_spline(np.array(keep, dtype=float), values[keep], np.array([1.0]))
+    assert raw[0] < -1.0
+
+    filled, _ = fill_gaps(series)
+    assert filled.hs[1] == 0.0                    # the invented hour is floored
+    assert filled.hs[0] == 6.0 and filled.hs[2] == -1.0  # measurements untouched
 
 
 def test_the_expected_interval_is_the_records_own_step():
