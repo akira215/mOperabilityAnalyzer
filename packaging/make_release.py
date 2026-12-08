@@ -60,6 +60,21 @@ def app_version() -> str:
     return match.group(1)
 
 
+def app_user_model_id() -> str:
+    """The Windows AppUserModelID ``gui/app/resources.py`` declares.
+
+    Read with the same regex as :func:`app_version`, so the build tooling never
+    imports PySide6. The value is handed to Inno Setup as a define, so the
+    shortcuts and the HKCU marker agree with what the application sets at
+    runtime (``APP_USER_MODEL_ID``).
+    """
+    text = (ROOT / "gui" / "app" / "resources.py").read_text(encoding="utf-8")
+    match = re.search(r'APP_USER_MODEL_ID\s*=\s*"([^"]+)"', text)
+    if not match:
+        raise SystemExit("gui/app/resources.py declares no APP_USER_MODEL_ID")
+    return match.group(1)
+
+
 def platform_tag() -> str:
     """``windows`` / ``macos`` / ``linux``."""
     if sys.platform.startswith("win"):
@@ -358,6 +373,7 @@ def build_installer(version: str, stage: Path, release_dir: Path) -> Path | None
     command = [
         str(iscc),
         f"/DAppVersion={version}",
+        f"/DAppUserModelId={app_user_model_id()}",
         f"/DStageDir={stage}",
         f"/DOutputDir={release_dir}",
         f"/DOutputBaseFilename={stem}",

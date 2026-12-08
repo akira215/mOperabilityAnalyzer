@@ -6,8 +6,17 @@
 (`PeriodFields` in `views/month_day_calendar.py`, one pair per tab). Each table analyses
 only the samples whose own month/day falls between them, of **every** year
 (`analysis/exceedance.py`: `period_mask`, `day_key`, `checked_period`; `begin` / `end` on
-`MonthlyExceedance` *and* `HsTpJointTable`). **544 tests green**
+`MonthlyExceedance` *and* `HsTpJointTable`). **549 tests green**
 (`python -m pytest tests -q`, ~13 s).
+
+**Windows task-bar icon fixed (source run, install, portable).** The task bar drew Explorer's
+*default* icon on the installed build (`SetCurrentProcessExplicitAppUserModelID` set an id no
+shortcut carried) and Python's icon on a source run (no id set, so `python.exe` owned it). Fix:
+the Inno `[Icons]` stamp `APP_USER_MODEL_ID` on both launching shortcuts and `[Registry]` writes
+an `HKCU` marker. `_set_windows_app_user_model_id` sets the id for a source run (`not
+sys.frozen` -> window icon = ours) and an installed build (marker -> shortcut icon), and skips
+only a portable frozen `.zip` (its `.exe` embeds `app.ico`). `make_release.py` passes the id as
+`/DAppUserModelId`.
 
 ## Last Session - the yearless period, on the exceedance and the Hs-Tp tab
 

@@ -53,6 +53,13 @@ APP_ID = "marine-operability"
 #: Windows AppUserModelID (no spaces; "vendor.product" by convention).
 APP_USER_MODEL_ID = "MarineOperabilityAnalysis.GUI"
 
+#: Registry key the Windows installer writes (``HKCU``) so the running app can
+#: tell an *installed* build - whose Start-menu / desktop shortcuts carry
+#: :data:`APP_USER_MODEL_ID` - from the portable ``.zip``, which has none. Only an
+#: installed build may set an explicit AppUserModelID: an explicit id with no
+#: shortcut carrying the same id makes Explorer draw its default task-bar icon.
+INSTALL_MARKER_KEY = r"Software\Marine Operability Analysis"
+
 #: Sizes shipped in ``res/icons/png`` (ascending, as written by the generator).
 ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256, 512)
 
@@ -209,14 +216,52 @@ def install_app_icon(app) -> QIcon:
     return icon
 
 
-def _set_windows_app_user_model_id() -> None:
-    """Make the Windows task bar group our windows under our own icon.
+def _installed_with_shortcut() -> bool:
+    """Whether this user has the installer's AppUserModelID-carrying shortcut.
 
-    Without an explicit AppUserModelID the shell attributes the window to the
-    host executable, so a pinned shortcut or a task bar button shows Python's
-    icon instead of ours. Harmless elsewhere; never fatal.
+    The Windows installer writes :data:`APP_USER_MODEL_ID` under
+    :data:`INSTALL_MARKER_KEY` and stamps the same id on its shortcuts; the
+    portable ``.zip`` has neither. ``winreg`` is imported on call so the module
+    still loads off Windows (where the import raises ``ImportError``), which also
+    keeps this predicate testable without a real registry.
+    """
+    try:
+        import winreg
+    except ImportError:  # not on Windows
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INSTALL_MARKER_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, "AppUserModelID")
+        return value == APP_USER_MODEL_ID
+    except OSError:  # key or value missing -> portable build
+        return False
+
+
+def _set_windows_app_user_model_id() -> None:
+    """Make the Windows task bar show our icon instead of the host's.
+
+    The task bar attributes a window to an executable and draws that executable's
+    icon unless the process declares an explicit AppUserModelID. So:
+
+    * a **source run** (``python gui/main.py``, not frozen) is hosted by
+      ``python.exe`` and would otherwise show Python's icon - it must set the id,
+      and because it has no shortcut the shell falls back to the window icon (our
+      ``app.ico`` from :func:`app_icon`);
+    * an **installed** build declares the id *and* the installer stamps the same
+      id on its shortcuts (:data:`INSTALL_MARKER_KEY` is present), so the task bar
+      draws the button from the shortcut's icon;
+    * a **portable** ``.zip`` ships no shortcut and its ``.exe`` already embeds
+      ``app.ico``, so the shell's exe-icon fallback is already correct - it alone
+      skips the explicit id.
+
+    Microsoft requires an explicit AppUserModelID to be mirrored on the
+    shortcuts; the installer does that. Harmless elsewhere; never fatal.
     """
     if sys.platform != "win32":
+        return
+    if getattr(sys, "frozen", False) and not _installed_with_shortcut():
+        # Portable build: the executable carries our icon and there is no
+        # shortcut to pair an explicit id with, so leave the shell to use it.
         return
     try:  # pragma: no cover - Windows only
         import ctypes

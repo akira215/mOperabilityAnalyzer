@@ -233,9 +233,13 @@ packaging tools:
 `gui/app/resources.py` locates the folder (source checkout, `MARINE_RES_DIR`, or
 PyInstaller's `sys._MEIPASS`) and `install_app_icon(app)` sets the application name,
 the window / task bar / Dock icon plus the per-platform identity: the desktop file
-name on Linux, which is what lets the task bar match the window to the desktop
-entry, and an AppUserModelID on Windows, without which a task bar button shows
-Python's icon. The main window sets the icon on itself as well.
+name on Linux, which is what lets the task bar match the window to the desktop entry,
+and an AppUserModelID on Windows. A source run (`python gui/main.py`) sets that id, so
+the task bar shows our icon rather than Python's. The Windows installer stamps the same
+id on both launching shortcuts and writes an `HKCU` marker, so an installed build draws
+the button from the shortcut; the portable `.zip` sets no explicit id (its executable
+already embeds `app.ico`) and lets the shell fall back to that embedded icon. The main
+window sets the icon on itself as well.
 
 All generated files come from the master PNG - regenerate them after editing it:
 

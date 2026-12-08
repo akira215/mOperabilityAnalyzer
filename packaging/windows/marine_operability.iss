@@ -31,6 +31,14 @@
   #define IconFile "..\..\res\icons\app.ico"
 #endif
 
+; The Windows AppUserModelID the running application sets (APP_USER_MODEL_ID in
+; gui/app/resources.py). It must be stamped on every shortcut that launches the
+; app, otherwise Explorer draws its *default* task-bar icon; the same value is
+; written to HKCU so the app can tell an installed build from the portable .zip.
+#ifndef AppUserModelId
+  #define AppUserModelId "MarineOperabilityAnalysis.GUI"
+#endif
+
 [Setup]
 ; One fixed AppId for every release: it is the identity Inno Setup uses to
 ; recognise an earlier install, and it names the uninstall key read in [Code].
@@ -85,9 +93,20 @@ Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsour
 Source: "{#StageDir}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Marine Operability Analysis"; Filename: "{app}\MarineOperability.exe"
+; Both shortcuts that launch the app carry the AppUserModelID, so the task bar
+; resolves the button's icon from the shortcut (see resources.py). The
+; uninstaller shortcut is not our process and keeps no id.
+Name: "{group}\Marine Operability Analysis"; Filename: "{app}\MarineOperability.exe"; AppUserModelID: "{#AppUserModelId}"
 Name: "{group}\{cm:UninstallProgram,Marine Operability Analysis}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Marine Operability Analysis"; Filename: "{app}\MarineOperability.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Marine Operability Analysis"; Filename: "{app}\MarineOperability.exe"; Tasks: desktopicon; AppUserModelID: "{#AppUserModelId}"
+
+[Registry]
+; The runtime reads this value (resources._installed_with_shortcut) to know that
+; an installer-created shortcut carrying APP_USER_MODEL_ID exists, so it may set
+; the explicit id and the task bar shows our icon. The portable .zip has no such
+; marker and falls back to the executable's embedded icon. Per-user (HKCU, no
+; elevation) and removed on uninstall.
+Root: HKCU; Subkey: "Software\Marine Operability Analysis"; ValueType: string; ValueName: "AppUserModelID"; ValueData: "{#AppUserModelId}"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\MarineOperability.exe"; Description: "{cm:LaunchProgram,Marine Operability Analysis}"; Flags: nowait postinstall skipifsilent
