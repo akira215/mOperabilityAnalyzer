@@ -4,13 +4,20 @@ import pytest
 
 from app.analysis.exceedance import (
     EXCEEDANCE_FIELDS,
+    FULL_YEAR_BEGIN,
+    FULL_YEAR_END,
     available_fields,
     band_indices,
     band_percentages,
+    checked_period,
+    day_key,
+    day_label,
     exceedance_frame,
     exceeding_percentages,
     field_spec,
     monthly_exceedance,
+    period_label,
+    period_mask,
     range_edges,
     range_labels,
 )
@@ -305,4 +312,136 @@ def test_exceedance_frame_of_an_empty_table_has_no_row():
     frame = exceedance_frame(monthly_exceedance(_series(hs=[np.nan]), "hs"))
     assert len(frame) == 0
     assert len(frame.columns) == 15  # two bounds + twelve months + the year
+
+
+def test_the_days_of_a_year_are_ordered_by_one_number():
+    """A period is compared without a year, so a day of the year needs one key."""
+    assert day_key(1, 1) < day_key(1, 31) < day_key(2, 1)
+    # The leap day sorts inside February instead of after March.
+    assert day_key(2, 29) < day_key(3, 1)
+    assert day_key(12, 31) == 1231
+    assert day_label((3, 15)) == "15 March"
+    assert period_label((3, 1), (5, 15)) == "1 March to 15 May"
+    # A one-day period names its day once.
+    assert period_label((3, 15), (3, 15)) == "15 March"
+
+
+def test_a_period_picks_the_same_days_of_every_year():
+    """The range is a month/day one: 15 March of *every* year of the record."""
+    series = MetoceanSeries(
+        timestamps=pd.to_datetime(
+            [
+                "2020-03-15 06:00",
+                "2021-03-15 06:00",
+                "2020-07-01 00:00",
+                "2021-03-16 00:00",
+            ]
+        ),
+        hs=np.array([1.0, 2.0, 9.0, 4.0]),
+        tp=None,
+        wind_speed=None,
+    )
+    table = monthly_exceedance(series, "hs", step=1.0, begin=(3, 15), end=(3, 15))
+    assert table.sample_count == 2
+    assert table.period_count == 2
+    assert table.maximum == 2.0  # July's 9 m and 16 March's 4 m are outside
+    assert table.month_counts.tolist() == [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert (table.begin, table.end) == ((3, 15), (3, 15))
+    assert table.is_full_year is False
+    assert table.period_label == "15 March"
+    assert "2 sample(s) on 15 March of every year" in table.summary()
+
+
+def test_a_period_keeps_both_of_its_ends():
+    """Midnight of the first day and 23:59:59 of the last one both count."""
+    series = MetoceanSeries(
+        timestamps=pd.to_datetime(
+            [
+                "2019-12-31 23:00",
+                "2020-01-01 00:00",
+                "2020-01-15 23:00",
+                "2020-01-16 00:00",
+            ]
+        ),
+        hs=np.array([4.0, 1.0, 2.0, 3.0]),
+        tp=None,
+        wind_speed=None,
+    )
+    table = monthly_exceedance(series, "hs", begin=(1, 1), end=(1, 15))
+    assert table.sample_count == 2  # the 1st and the 15th, not the 16th nor December
+    assert table.maximum == 2.0
+    assert "from 1 January to 15 January of every year" in table.summary()
+
+
+def test_the_full_year_is_the_default_and_spells_itself_out():
+    series = MetoceanSeries(
+        timestamps=pd.to_datetime(["2020-01-05 00:00", "2020-07-06 00:00"]),
+        hs=np.array([0.1, 5.0]),
+        tp=None,
+        wind_speed=None,
+    )
+    default = monthly_exceedance(series, "hs", step=1.0)
+    spelled = monthly_exceedance(
+        series, "hs", step=1.0, begin=FULL_YEAR_BEGIN, end=FULL_YEAR_END
+    )
+    np.testing.assert_allclose(default.percentages, spelled.percentages)
+    np.testing.assert_allclose(default.year_percentages, spelled.year_percentages)
+    assert default.summary() == spelled.summary()
+    assert default.is_full_year is True
+    assert "of every year" not in default.summary()
+
+
+def test_a_leap_day_is_a_day_of_the_year():
+    series = MetoceanSeries(
+        timestamps=pd.to_datetime(["2020-02-29 00:00", "2021-02-28 00:00"]),
+        hs=np.array([1.0, 3.0]),
+        tp=None,
+        wind_speed=None,
+    )
+    assert checked_period((2, 29), (2, 29)) == ((2, 29), (2, 29))
+    only_leap = monthly_exceedance(series, "hs", begin=(2, 29), end=(2, 29))
+    assert (only_leap.sample_count, only_leap.maximum) == (1, 1.0)
+    # A period that stops on 28 February leaves the leap day out.
+    short_february = monthly_exceedance(series, "hs", begin=(1, 1), end=(2, 28))
+    assert (short_february.sample_count, short_february.maximum) == (1, 3.0)
+
+
+def test_a_period_that_is_not_two_days_in_order_is_refused():
+    series = _series(hs=[1.0])
+    with pytest.raises(ValueError, match="ends before it begins"):
+        monthly_exceedance(series, "hs", begin=(5, 1), end=(4, 30))
+    with pytest.raises(ValueError, match="not a day of the year"):
+        monthly_exceedance(series, "hs", begin=(2, 30), end=(3, 1))
+    with pytest.raises(ValueError, match="not a day of the year"):
+        monthly_exceedance(series, "hs", begin=(0, 1), end=(3, 1))
+    with pytest.raises(ValueError, match=r"not a \(month, day\) pair"):
+        monthly_exceedance(series, "hs", begin=(1,), end=(3, 1))
+
+
+def test_a_sample_without_a_readable_date_belongs_to_no_period():
+    """``NaT`` has no month, so it is in no period - and must not break the count."""
+    series = MetoceanSeries(
+        timestamps=pd.DatetimeIndex(["2020-01-05 00:00", None, "2020-01-06 00:00"]),
+        hs=np.array([1.0, 2.0, np.nan]),
+        tp=None,
+        wind_speed=None,
+    )
+    table = monthly_exceedance(series, "hs")
+    assert table.sample_count == 1
+    assert table.ignored == 1  # the 6th holds no value
+    assert table.period_count == 2  # the undateable sample is in neither count
+    assert table.month_counts.tolist()[0] == 1
+
+
+def test_the_period_mask_counts_the_days_inside_it():
+    stamps = pd.to_datetime(
+        ["2020-03-14 23:00", "2020-03-15 00:00", "2021-03-15 23:59", "2020-03-16 00:00"]
+    )
+    assert period_mask(stamps, (3, 15), (3, 15)).tolist() == [
+        False,
+        True,
+        True,
+        False,
+    ]
+    assert period_mask(stamps).all()  # the whole year is the default
 

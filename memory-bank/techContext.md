@@ -94,6 +94,10 @@
   - so the second one is modelled at zero downtime. A chain of three couplings, a member that runs
   continuously and a pair the record never has workable together are refused as well (`-5` / `-6`).
   Parallel operations (section 6.4.4) are not implemented.
+- **A `DatetimeIndex` holding a `NaT` reads a float month with NaN on pandas 3** (older pandas gave
+  -1): mask first, cast to int afterwards - `np.bincount` refuses a float array, which used to crash
+  tab 2 on a record with one unparseable timestamp (`period_mask` + the month count of
+  `monthly_exceedance` do it that way).
 - **MinGW + Python 3.8+**: a DLL's dependencies are not found through `PATH`, so
   `core/CMakeLists.txt` applies `-static` under `if(MINGW)` and the bridge also registers the
   library directory with `os.add_dll_directory`. The filename is platform-specific (`markov.dll`,

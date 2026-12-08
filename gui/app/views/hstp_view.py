@@ -2,12 +2,17 @@
 
 The tab is fed by the import tab (``ImportView.seriesLoaded``), so it always
 describes exactly what the user sees in the preview - after re-binding a column and
-after row deletion. Two controls drive the table, the width of the Hs bands and the
-width of the Tp bands, and *Export table as...* writes the table on screen to a CSV
-file (the columns come from :func:`~app.analysis.hstp.hstp_frame`).
+after row deletion. Three controls drive the table: the width of the Hs bands, the
+width of the Tp bands, and the **period** it covers - the same *Begin* / *End* pair
+of days of the year the exceedance tab shows, never a year, so a period narrower
+than the year mixes the same days of every year of the record
+(:mod:`app.views.month_day_calendar`). *Export table as...* writes the table on
+screen - the filtered one - to a CSV file (the columns come from
+:func:`~app.analysis.hstp.hstp_frame`), and its proposed name carries the period
+(``hs_tp_table_1Jan-31Dec.csv``).
 
 The table is a scatter matrix: **one row per Hs band**, **one column per Tp band**,
-each cell the percentage of the record falling in that combination of sea states. A
+each cell the percentage of the period falling in that combination of sea states. A
 Hs band takes **two columns**, its lower and upper bound, under a caption centred
 over both; a Tp band takes **two header rows**, its lower and upper bound, under a
 caption centred over the block of Tp columns (see :class:`HsTpHeader`). The last
@@ -42,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..analysis.exceedance import FULL_YEAR_BEGIN, FULL_YEAR_END, period_slug
 from ..analysis.hstp import (
     HS_LABEL,
     HS_STEP,
@@ -65,6 +71,7 @@ from .hstp_table_model import (
     UPPER_COLUMN,
     HsTpTableModel,
 )
+from .month_day_calendar import PeriodFields
 from .range_table import (
     BOUND_PADDING,
     DIVIDER_WIDTH,
@@ -276,6 +283,14 @@ class HsTpView(QWidget):
         )
         self.tp_step_spin.valueChanged.connect(self._refresh)
         controls.addWidget(self.tp_step_spin)
+        controls.addSpacing(24)
+
+        # The period the table covers: the same day-of-the-year pair, with the same
+        # rule, as the exceedance tab (see views/month_day_calendar).
+        self.period = PeriodFields()
+        self.period.set_month_day(FULL_YEAR_BEGIN, FULL_YEAR_END)
+        self.period.periodChanged.connect(self._refresh)
+        controls.addWidget(self.period)
         controls.addStretch(1)
 
         # Acts on the table below, so it stays grey until there is one.
@@ -335,6 +350,7 @@ class HsTpView(QWidget):
 
         self.hs_step_spin.setEnabled(False)
         self.tp_step_spin.setEnabled(False)
+        self.period.setEnabled(False)
         # Nothing to shade and nothing to describe before a file is loaded.
         self.heat_check.setEnabled(False)
         self.heat_scale.setVisible(False)
@@ -345,7 +361,8 @@ class HsTpView(QWidget):
 
         Both steps are kept as the user typed them: there is no variable to switch
         here, so re-binding a column or deleting a row in the preview must not reset
-        them.
+        them - and the period survives it the same way, because it says which days
+        of the year are of interest, not which file is open.
         """
         self.series = series
         can_tabulate = (
@@ -353,6 +370,7 @@ class HsTpView(QWidget):
         )
         self.hs_step_spin.setEnabled(can_tabulate)
         self.tp_step_spin.setEnabled(can_tabulate)
+        self.period.setEnabled(can_tabulate)
         self._refresh()
 
     # -- rendering ----------------------------------------------------------
@@ -400,7 +418,7 @@ class HsTpView(QWidget):
         self.table.setColumnWidth(total, total_width)
 
     def _refresh(self, *_args) -> None:
-        """Rebuild the table for the current Hs and Tp steps."""
+        """Rebuild the table for the current Hs and Tp steps and the period."""
         self.analysis = None
         self.table_model.set_table(None)
         if self.series is None or self.series.hs is None or self.series.tp is None:
@@ -409,7 +427,10 @@ class HsTpView(QWidget):
             return
         try:
             analysis = hs_tp_table(
-                self.series, self.hs_step_spin.value(), self.tp_step_spin.value()
+                self.series,
+                self.hs_step_spin.value(),
+                self.tp_step_spin.value(),
+                *self.period.month_day(),
             )
         except ValueError as exc:  # a quantity vanished from the series
             self.summary_label.setText(str(exc))
@@ -462,24 +483,28 @@ class HsTpView(QWidget):
         self._export_dir = Path(folder) if folder else Path.home()
 
     def _default_export_path(self) -> Path:
-        """``hs_tp_table.csv`` in the folder of the imported file.
+        """``hs_tp_table_<period>.csv`` in the folder of the imported file.
 
         The dialog opens where the tabulated CSV was read from, so the export lands
         beside its source. A series without a file (built in memory) falls back to
         the folder of the last export - the one remembered from the previous run
-        until this session exports something itself.
+        until this session exports something itself. The period is part of the name
+        (``hs_tp_table_1Jan-31Dec.csv``), because the file itself carries no date and
+        two periods would otherwise overwrite each other.
         """
         source = getattr(self.series, "source_path", None)
         folder = Path(source).parent if source is not None else self._export_dir
-        return folder / "hs_tp_table.csv"
+        period = period_slug(*self.period.month_day())
+        return folder / f"hs_tp_table_{period}.csv"
 
     def _export_table(self) -> Path | None:
         """Ask for a file name and write the table on screen there.
 
         The file holds what the table shows - one row per Hs range with its two
         bounds, one column per Tp range and the total of the row - so it can be
-        opened as-is in a spreadsheet. Returns the file written, or ``None`` when the
-        user cancelled or nothing has been tabulated.
+        opened as-is in a spreadsheet; a period narrower than the year is named in
+        the status bar, since the file itself carries no date. Returns the file
+        written, or ``None`` when the user cancelled or nothing has been tabulated.
         """
         table = self.analysis
         if table is None:
@@ -501,8 +526,10 @@ class HsTpView(QWidget):
             return None
         self._export_dir = target.parent
         self.folderUsed.emit(target.parent)
+        # A table of a few days says which ones: the file holds no date itself.
+        period = "" if table.is_full_year else f" ({table.period_label})"
         self.statusMessage.emit(
             f"Exported {table.hs_count} {HS_LABEL} range(s) x {table.tp_count} "
-            f"{TP_LABEL} range(s) to {target.name}."
+            f"{TP_LABEL} range(s){period} to {target.name}."
         )
         return target

@@ -52,6 +52,21 @@ a table delegate, a chart, the Gantt widget or the Hs-Tp grid. The model semanti
   A coupled pair is the one relation painted in `COUPLED_COLOR`, dot to padlock, because red names what
   it does (no wait allowed), not an error; its source row comes from `coupled_sources()`.
 
+## Controls
+
+- **A period control shows no year, because a year is not a choice**: `views/month_day_calendar.py` -
+  `PeriodFields` is the pair **both analysis tabs** show (*Begin* / *End*, one per tab, no shared
+  state): two `MonthDayField`s (`QToolButton` reading `1 Jan` behind `setArrowType(DownArrow)`) whose
+  press opens `MonthDayPopup` (`QDialog` with `Qt.Popup`, so Escape and a click outside close it) over
+  a `MonthDayCalendar` (`QCalendarWidget` with `setNavigationBarVisible(False)` - Qt's only place for
+  a year -, `NoVerticalHeader`, `SingleLetterDayNames`) and a bold month `QLabel` between `Prev` /
+  `Next`. The arrows wrap December <-> January, the page is pinned to `PERIOD_YEAR = 2000` (leap, so
+  29 February exists), and a page the keyboard pushed into another year is turned straight back. The
+  pair owns the **clamp** (`begin > end -> begin := end`) and emits `periodChanged` once, while
+  `set_month_day` stays silent - which is what lets a tab restore or clamp a pair with one refresh.
+  Placement is computed (`mapToGlobal` + screen `availableGeometry`, flipping above near the bottom);
+  names avoid Qt's virtuals: `month_day`, `set_month_day`, `shown_month`, `month_label`.
+
 ## Menus, tabs and the strip
 
 - **A tab keeps its document and its edits; the menu bar keeps the file verbs**: `&Metocean data` and
