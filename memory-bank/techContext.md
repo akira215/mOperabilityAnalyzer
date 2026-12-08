@@ -62,8 +62,12 @@
 
 - **The only file the application writes by itself is the user's own `preferences.json`**, in the
   per-user configuration folder (`app/preferences.py`: APPDATA / `Application Support` /
-  `XDG_CONFIG_HOME`, overridden by `MARINE_CONFIG_DIR`, which the suite points at `tmp_path`). No
-  registry, no file beside the executable, no system folder - an install needs no administrator. The
+  `XDG_CONFIG_HOME`, overridden by `MARINE_CONFIG_DIR`, which the suite points at `tmp_path`). It
+  writes no registry and no file beside the executable, so an install needs no administrator; on
+  Windows it only *reads* one `HKCU` marker (`Software\Marine Operability Analysis\AppUserModelID`)
+  that the installer writes, which is how it knows an AppUserModelID-carrying shortcut exists
+  (only a portable build falls back to the embedded exe icon; a source run sets the id for its
+  window icon). The
   tests get a fresh profile per test, so a developer's own window position can never change a result.
 - **The hindcast interval is assumed constant** and *is* the model's timestep:
   `linked.timestep_minutes()` picks the nearest divisor of 1440 (a 3-hourly file gives a 3-hour

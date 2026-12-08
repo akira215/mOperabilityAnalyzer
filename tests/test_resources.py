@@ -6,6 +6,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import shutil
 import struct
+import sys
+import types
 
 import pytest
 
@@ -17,7 +19,9 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from app.resources import (  # noqa: E402
     APP_ID,
     APP_NAME,
+    APP_USER_MODEL_ID,
     ICON_SIZES,
+    INSTALL_MARKER_KEY,
     LATEST_RELEASE_URL,
     LICENCE_FILE,
     LINUX_DESKTOP_ENTRY,
@@ -269,3 +273,92 @@ def test_main_window_carries_the_icon(qapp):
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+# -- the Windows AppUserModelID: paired only for an installed build -----------
+def test_app_user_model_id_and_marker_are_well_formed():
+    assert APP_USER_MODEL_ID
+    assert " " not in APP_USER_MODEL_ID, "an AppUserModelID carries no spaces"
+    assert INSTALL_MARKER_KEY.startswith("Software\\")
+
+
+def test_installed_with_shortcut_reads_the_installer_marker(monkeypatch):
+    from app import resources
+
+    class _Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    fake = types.SimpleNamespace(
+        HKEY_CURRENT_USER=object(),
+        OpenKey=lambda _root, _path: _Key(),
+        QueryValueEx=lambda _key, _name: (APP_USER_MODEL_ID, 1),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    assert resources._installed_with_shortcut() is True
+
+
+def test_installed_with_shortcut_is_false_without_the_marker(monkeypatch):
+    from app import resources
+
+    def _missing(_root, _path):
+        raise FileNotFoundError
+
+    fake = types.SimpleNamespace(HKEY_CURRENT_USER=object(), OpenKey=_missing)
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    assert resources._installed_with_shortcut() is False
+
+
+def test_app_user_model_id_covers_source_installed_and_portable(monkeypatch):
+    # Source runs must set the id (python.exe would otherwise own the task-bar
+    # icon), installed builds pair it with their shortcut, and a portable build
+    # relies on the executable's own embedded icon.
+    from app import resources
+
+    calls: list[str] = []
+    # ``import ctypes`` inside the function reads sys.modules, and the module's
+    # own ``sys`` reference is swapped so the platform check passes off Windows.
+    monkeypatch.setitem(
+        sys.modules,
+        "ctypes",
+        types.SimpleNamespace(
+            windll=types.SimpleNamespace(
+                shell32=types.SimpleNamespace(
+                    SetCurrentProcessExplicitAppUserModelID=calls.append
+                )
+            )
+        ),
+    )
+
+    def run(platform: str, frozen: bool, installed: bool) -> list[str]:
+        calls.clear()
+        monkeypatch.setattr(
+            resources, "sys", types.SimpleNamespace(platform=platform, frozen=frozen)
+        )
+        monkeypatch.setattr(resources, "_installed_with_shortcut", lambda: installed)
+        resources._set_windows_app_user_model_id()
+        return list(calls)
+
+    # A source run (python.exe host) sets the id, so the task bar shows ours.
+    assert run("win32", False, False) == [APP_USER_MODEL_ID]
+    # An installed build pairs the id with the installer's shortcut.
+    assert run("win32", True, True) == [APP_USER_MODEL_ID]
+    # A portable build keeps the executable's own icon (no explicit id).
+    assert run("win32", True, False) == []
+    # Nothing happens off Windows.
+    assert run("linux", False, False) == []
+
+
+def test_windows_installer_pairs_the_app_user_model_id():
+    iss = resource_dir().parent / "packaging" / "windows" / "marine_operability.iss"
+    assert iss.is_file(), iss
+    text = iss.read_text(encoding="utf-8")
+    # Both launching shortcuts carry the id; the runtime reads the same marker.
+    assert text.count('AppUserModelID: "{#AppUserModelId}"') == 2
+    assert f'#define AppUserModelId "{APP_USER_MODEL_ID}"' in text
+    assert "[Registry]" in text
+    assert 'ValueName: "AppUserModelID"' in text
+

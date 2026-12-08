@@ -162,8 +162,12 @@ Layered, with the heavy computation isolated from the UI:
   on the titles; `MainWindow.changeEvent` rebuilds them all on a palette change, since colour on a
   pixmap cannot follow a theme and PySide6 gives a `QIconEngine` no palette to read.
 - **Identity is installed once by the application**: `install_app_icon(app)` before the first window
-  (name, icon, desktop file name, Windows AppUserModelID); `resource_dir()` finds `res/` and
-  `ensure_windowed_platform()` drops a stale headless `QT_QPA_PLATFORM`.
+  (name, icon, desktop file name, and - Windows - an AppUserModelID that makes the task bar show our
+  icon: a **source run** (`not sys.frozen`) sets it so `python.exe` cannot own the button (window
+  icon), an **installed** build sets it and the installer pairs the shortcut (`HKCU` marker read by
+  `resources._installed_with_shortcut` / `INSTALL_MARKER_KEY`), and only a **portable** `.zip` skips
+  it, its `.exe` embedding `app.ico`); `resource_dir()` finds `res/` and `ensure_windowed_platform()`
+  drops a stale headless `QT_QPA_PLATFORM`.
 - **The Help menu links out through one seam**: `resources` holds the two addresses
   (`REPOSITORY_URL`, `LATEST_RELEASE_URL`) and `licence_path()` (checkout root, `_MEIPASS`, the
   ancestors of `sys.executable`, or `MARINE_LICENSE_FILE`), so no view spells a URL or a path;
@@ -191,8 +195,11 @@ Layered, with the heavy computation isolated from the UI:
   `packaging/windows/marine_operability.iss`. The recipe is per-user
   (`PrivilegesRequired=lowest`, `{autopf}` = `%LOCALAPPDATA%\Programs`, `HKCU`), writes a
   real uninstaller, and its `InitializeSetup` uninstalls a different (older) version first -
-  after a prompt, or automatically when silent - aborting if the user declines. PyInstaller
-  cannot cross-compile, so the macOS `.app` is built only on `macos-15-intel`.
+  after a prompt, or automatically when silent - aborting if the user declines. Its `[Icons]`
+  stamp `APP_USER_MODEL_ID` (passed from `resources.py` as the `/DAppUserModelId` define) on both
+  launching shortcuts and `[Registry]` writes the `HKCU` marker `resources.py` reads, so the
+  Windows task-bar icon is ours. PyInstaller cannot cross-compile, so the macOS `.app` is built
+  only on `macos-15-intel`.
 
 ## Component Relationships
 

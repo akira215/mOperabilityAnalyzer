@@ -81,7 +81,11 @@
 - **Application identity + Help menu** - one master PNG expanded by `install_app_icon()`; `&Help`
   closes the bar (*About* with `__version__` and `PURPOSE_PARAGRAPHS`, *Licence* read from disk, the
   two links through `_open_url`), and sixteen hand-painted menu glyphs (`MENU_ICONS`) repainted on a
-  palette change, the disabled ones painted at 3:1 contrast.
+  palette change, the disabled ones painted at 3:1 contrast. **The Windows task-bar icon is ours from
+  a source run, an install, or the portable zip**: a source run sets `APP_USER_MODEL_ID` (window
+  icon, not Python's), the Inno shortcuts carry it and `[Registry]` writes the `HKCU` marker
+  `resources._installed_with_shortcut()` checks for an installed build, and only a portable `.zip`
+  sets none and uses the embedded exe icon.
 - **Remembered state** (`app/preferences.py`) - one per-user `preferences.json` (roaming profile /
   `Library/Application Support` / `$XDG_CONFIG_HOME`, `MARINE_CONFIG_DIR` overriding): geometry, the
   heat map palette and one folder per family of dialogs; every failure means "defaults".
@@ -90,7 +94,7 @@
   -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on windows-latest / ubuntu-22.04 /
   macos-15-intel, plus a per-user Inno Setup installer on Windows (no admin, uninstaller, own
   Start-menu group, silent upgrade of an older version); compiled *and* exercised here.
-- **Tests** (`tests/`) - **544 passed, 0 skipped** (~13 s): the models and their refusals, both
+- **Tests** (`tests/`) - **549 passed, 0 skipped** (~13 s): the models and their refusals, both
   analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, §6.4.3's coupled pair and
   §6.4.4 type 1's group counted by hand, determinism), the daily grids, the project document, the
   remembered state, the bridge against the real DLL, the gap filler, tables / exports / charts / tabs.
@@ -114,7 +118,7 @@
   runs a day and points a month; *Run Simulation* sweeps them and brings tab 5 forward.
 - **The linked model is the only core** and the five tabs all work; the old `run_simulation` core and
   the Results tab were deleted.
-- `python -m pytest tests -q` -> **544 passed, 0 skipped** (~13 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **549 passed, 0 skipped** (~13 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
 - **v0.3.0 is published** (tag `v0.3.0`, CI run 47671999599, all four jobs green) with

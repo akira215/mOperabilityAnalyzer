@@ -45,8 +45,12 @@ which is what lets the task bar match the window to the desktop entry
 
 ## Windows notes
 
-Set the AppUserModelID (done at runtime in `resources.py`) only helps a *packaged*
-executable; while running from source the task bar keeps Python's icon. Package with
+A packaged executable carries `app.ico` itself, so the task bar shows it. An
+*explicit* AppUserModelID is what makes the task bar show our icon instead of the
+host's: a source run sets it (otherwise `python.exe`'s icon would win), an installed
+build pairs it with the installer's shortcut (the installer writes an `HKCU` marker
+that `resources.py` reads), and only a portable `.zip` skips it and relies on the
+executable's embedded icon. Package with
 `pyinstaller --icon res/icons/app.ico --add-data "res;res" gui/main.py`.
 
 ## macOS notes
