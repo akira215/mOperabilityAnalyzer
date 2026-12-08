@@ -116,6 +116,7 @@ from app.views.hstp_table_model import (
 from app.views.hstp_view import HsTpHeader, TotalRuleDelegate
 from app.views.licence_dialog import LicenceDialog
 from app.views.main_window import MainWindow
+from app.views.month_day_calendar import PERIOD_YEAR, MonthDayField
 from app.views.remove_above_dialog import RemoveAboveDialog
 from app.views.sequence_model import GRID_COLUMN
 from app.views.task_detail import HsTpDialog
@@ -1168,6 +1169,164 @@ def test_exceedance_tab_clears_when_the_series_goes_away(qapp, tmp_path):
     window.close()
 
 
+def _pick(field, month, day):
+    """Pick a day the way the popup does: on the field's own calendar."""
+    popup = field.open_popup()
+    popup.calendar.clicked.emit(QDate(PERIOD_YEAR, month, day))
+    return popup
+
+
+def test_exceedance_period_starts_as_the_whole_year(qapp, tmp_path):
+    """*Begin* and *End* open on 1 January / 31 December, both grey without data."""
+    window = MainWindow()
+    view = window.exceedance_view
+    assert view.period.begin_label.text() == "Begin:"
+    assert view.period.end_label.text() == "End:"
+    assert view.period.begin_edit.text() == "1 Jan"
+    assert view.period.end_edit.text() == "31 Dec"
+    assert view.period.month_day() == ((1, 1), (12, 31))
+    assert view.period.isEnabled() is False
+
+    _load_two_months(window, tmp_path)
+    assert view.period.isEnabled() is True
+    assert view.period.begin_edit.isEnabled() is True
+    assert view.period.end_edit.isEnabled() is True
+    # The whole year is the default, so the table is the whole record - and the
+    # export proposes a name that says which days it holds.
+    assert view.analysis.is_full_year is True
+    assert view.analysis.sample_count == 4
+    assert "of every year" not in view.summary_label.text()
+    assert view._default_export_path().name == "hs_exceedance_1Jan-31Dec.csv"
+    window.close()
+
+
+def test_exceedance_period_narrows_the_table_to_those_days(qapp, tmp_path, monkeypatch):
+    """A period keeps the samples of *every* year whose date falls inside it."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    july = FIRST_MONTH_COLUMN + 6
+    assert view.analysis.sample_count == 4
+
+    popup = _pick(view.period.end_edit, 1, 15)
+    assert popup.isVisible() is False  # a picked day closes the calendar
+    assert view.period.month_day() == ((1, 1), (1, 15))
+    assert view.period.end_edit.text() == "15 Jan"
+    # July lies outside the period now: its samples are gone, not shown as 0 %.
+    assert view.analysis.sample_count == 2
+    assert view.analysis.maximum == 3.0
+    assert view.analysis.is_full_year is False
+    assert _cell(view, 8, july) == "-"
+    assert "from 1 January to 15 January of every year" in view.summary_label.text()
+    # The proposed file name carries the days as well.
+    assert view._default_export_path().name == "hs_exceedance_1Jan-15Jan.csv"
+
+    # The export says which days it holds: the file carries no date of its own.
+    target = tmp_path / "january.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *args: (str(target), "CSV files (*.csv)")),
+    )
+    messages = []
+    view.statusMessage.connect(messages.append)
+    assert view._export_table() == target
+    assert messages == [
+        f"Exported 13 range(s) (1 January to 15 January) to {target.name}."
+    ]
+
+    _pick(view.period.end_edit, 12, 31)  # and back to the whole record
+    assert view.analysis.sample_count == 4
+    assert _cell(view, 8, july) == "50.00"
+    window.close()
+
+
+def test_exceedance_begin_never_runs_past_the_end(qapp, tmp_path):
+    """A begin placed after the end becomes that end: exactly one day."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    _pick(view.period.end_edit, 1, 15)
+
+    popup = _pick(view.period.begin_edit, 8, 1)
+    # The calendar follows the clamp, so the two ends agree on screen too.
+    assert popup.calendar.selectedDate() == QDate(PERIOD_YEAR, 1, 15)
+    assert view.period.month_day() == ((1, 15), (1, 15))
+    assert view.period.begin_edit.text() == "15 Jan"
+    # No sample falls on that day, which is said instead of being drawn empty.
+    assert view.analysis.sample_count == 0
+    assert view.table_model.rowCount() == 0
+    assert "no valid samples on 15 January of every year" in (
+        view.summary_label.text()
+    )
+
+    # The same when the end is pulled in front of the begin.
+    _pick(view.period.end_edit, 7, 31)
+    assert view.period.begin_edit.month_day() == (1, 15)  # the clamp stays put
+    assert view.analysis.sample_count == 2  # the two July samples
+    _pick(view.period.end_edit, 1, 10)
+    assert view.period.month_day() == ((1, 10), (1, 10))
+    window.close()
+
+
+def test_the_period_calendar_shows_no_year(qapp):
+    """The calendar offers months and days only - no year is printed or reachable."""
+    field = MonthDayField()
+    popup = field.open_popup()
+    calendar = popup.calendar
+    # Qt prints the year in the navigation bar only, and that bar is gone.
+    assert calendar.isNavigationBarVisible() is False
+    assert popup.month_label.text() == "January"
+    assert calendar.selectedDate() == QDate(PERIOD_YEAR, 1, 1)
+
+    # December -> January wraps instead of running into the next year.
+    popup.set_month_day((12, 24))
+    assert popup.month_label.text() == "December"
+    popup.next_button.click()
+    assert (calendar.shown_month(), popup.month_label.text()) == (1, "January")
+    popup.previous_button.click()
+    assert (calendar.shown_month(), popup.month_label.text()) == (12, "December")
+
+    # A page the keyboard pushed into another year comes back to the reference one.
+    calendar.setCurrentPage(PERIOD_YEAR + 1, 6)
+    assert calendar.yearShown() == PERIOD_YEAR
+    assert calendar.shown_month() == 6
+    popup.close()
+    field.close()
+    field.deleteLater()
+    qapp.processEvents()
+
+
+def test_the_period_survives_another_record(qapp, tmp_path):
+    """A deleted row re-reads the same days of the year, not the whole year."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    _pick(view.period.end_edit, 1, 15)
+
+    window.import_view.preview.selectRow(3)  # the 4.0 m July sample
+    window.import_view._delete_selected_rows()
+
+    assert view.period.month_day() == ((1, 1), (1, 15))
+    assert view.analysis.is_full_year is False
+    assert view.analysis.sample_count == 2  # the two January samples
+    window.close()
+
+
+def test_the_exceedance_graph_names_a_narrow_period(qapp, tmp_path):
+    """A graph of a few days cannot look like the graph of the whole record."""
+    window = MainWindow()
+    view = _load_two_months(window, tmp_path)
+    dialog = view._show_chart()
+    assert dialog.chart.title().startswith("Hs: share of the samples")
+    assert "1 January to" not in dialog.windowTitle()
+
+    _pick(view.period.end_edit, 1, 15)
+    assert dialog.windowTitle() == (
+        "Exceedance graph - Hs (m) - 1 January to 15 January"
+    )
+    assert "1 January to 15 January, in every year" in dialog.chart.title()
+    dialog.close()
+    window.close()
+
+
 def test_exceedance_model_handles_a_dirty_sentinel_value(qapp):
     """A 10 000 m/s "missing" code means 20 000 ranges: the model stays lazy."""
     series = MetoceanSeries(
@@ -1590,7 +1749,8 @@ def test_exceedance_export_proposes_the_folder_of_the_imported_file(
     view = _load_two_months(window, tmp_path)
     source = tmp_path / "seasons.csv"
     assert view.series.source_path == source
-    assert view._default_export_path() == tmp_path / "hs_exceedance.csv"
+    proposed = tmp_path / "hs_exceedance_1Jan-31Dec.csv"
+    assert view._default_export_path() == proposed
 
     asked = []
 
@@ -1600,7 +1760,7 @@ def test_exceedance_export_proposes_the_folder_of_the_imported_file(
 
     monkeypatch.setattr(QFileDialog, "getSaveFileName", _fake_dialog)
     assert view._export_table() is None  # cancelled, yet the proposal is recorded
-    assert asked == [tmp_path / "hs_exceedance.csv"]
+    assert asked == [proposed]
 
     # Exporting elsewhere moves the fallback, but the imported file's folder wins.
     exports = tmp_path / "exports"
@@ -1611,7 +1771,7 @@ def test_exceedance_export_proposes_the_folder_of_the_imported_file(
     )
     assert view._export_table() == target
     assert view._export_dir == exports
-    assert view._default_export_path() == tmp_path / "hs_exceedance.csv"
+    assert view._default_export_path() == proposed
 
     # A series with no file at all (built in memory) falls back to that folder.
     view.set_series(
@@ -1622,7 +1782,7 @@ def test_exceedance_export_proposes_the_folder_of_the_imported_file(
             wind_speed=np.array([5.0, 6.0]),
         )
     )
-    assert view._default_export_path() == exports / "hs_exceedance.csv"
+    assert view._default_export_path() == exports / proposed.name
     window.close()
 
 
@@ -1933,9 +2093,115 @@ def test_hstp_export_needs_a_table_and_is_cancellable(qapp, tmp_path, monkeypatc
 
     monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(fake_dialog))
     assert view._export_table() is None  # cancelled
-    # The dialog opens beside the imported file, named after the table it writes.
-    assert Path(proposed["path"]) == tmp_path / "hs_tp_table.csv"
+    # The dialog opens beside the imported file, named after the table it writes -
+    # the period included, since the file itself carries no date.
+    assert Path(proposed["path"]) == tmp_path / "hs_tp_table_1Jan-31Dec.csv"
     assert [path.name for path in tmp_path.iterdir()] == ["seasons.csv"]
+    window.close()
+
+
+def test_hstp_period_starts_as_the_whole_year(qapp, tmp_path):
+    """Tab 3 has the same *Begin* / *End* pair, and it opens on the whole year."""
+    window = MainWindow()
+    view = window.hstp_view
+    assert view.period.begin_label.text() == "Begin:"
+    assert view.period.end_label.text() == "End:"
+    assert view.period.begin_edit.text() == "1 Jan"
+    assert view.period.end_edit.text() == "31 Dec"
+    assert view.period.month_day() == ((1, 1), (12, 31))
+    assert view.period.isEnabled() is False
+
+    _load_two_months(window, tmp_path)
+    assert view.period.isEnabled() is True
+    assert view.analysis.is_full_year is True
+    assert view.analysis.sample_count == 4
+    assert "of every year" not in view.summary_label.text()
+    assert view._default_export_path().name == "hs_tp_table_1Jan-31Dec.csv"
+    # Each tab has a period of its own: this one did not move tab 2's.
+    assert window.exceedance_view.period.month_day() == ((1, 1), (12, 31))
+    window.close()
+
+
+def test_hstp_period_filters_the_grid(qapp, tmp_path):
+    """A narrower period re-counts the cells, the *Total* column and the bands."""
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    model = view.table_model
+    assert view.analysis.sample_count == 4
+    assert model.rowCount() == 17  # 0-0.25 ... 4-4.25
+
+    _pick(view.period.end_edit, 1, 15)
+    assert view.analysis.sample_count == 2  # the two January samples
+    assert view.analysis.hs_maximum == 3.0
+    assert view.analysis.is_full_year is False
+    assert model.rowCount() == 13  # the bands followed: 0-0.25 ... 3-3.25
+    # 1.0 m and 3.0 m are the two samples left, so the 3-3.25 row holds half.
+    assert _hstp_cell(view, 12, model.total_column) == "50.00"
+    assert "from 1 January to 15 January of every year" in view.summary_label.text()
+    assert view._default_export_path().name == "hs_tp_table_1Jan-15Jan.csv"
+    # Tab 2 keeps the period it had.
+    assert window.exceedance_view.period.month_day() == ((1, 1), (12, 31))
+    window.close()
+
+
+def test_hstp_begin_never_runs_past_the_end(qapp, tmp_path):
+    """The clamp of tab 2 applies here too: a reversed period is one day."""
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    _pick(view.period.end_edit, 1, 15)
+
+    _pick(view.period.begin_edit, 8, 1)
+    assert view.period.month_day() == ((1, 15), (1, 15))
+    assert view.analysis.sample_count == 0
+    assert "No sample carries both Hs and Tp on 15 January of every year" in (
+        view.summary_label.text()
+    )
+    window.close()
+
+
+def test_the_hstp_period_survives_a_deleted_row(qapp, tmp_path):
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    _pick(view.period.end_edit, 1, 15)
+
+    window.import_view.preview.selectRow(1)  # the 3.0 m / 7 s January sample
+    window.import_view._delete_selected_rows()
+
+    assert view.period.month_day() == ((1, 1), (1, 15))
+    assert view.analysis.sample_count == 1
+    window.close()
+
+
+def test_hstp_export_writes_the_filtered_table_and_names_the_period(
+    qapp, tmp_path, monkeypatch
+):
+    window = MainWindow()
+    view = window.hstp_view
+    _load_two_months(window, tmp_path)
+    messages = []
+    view.statusMessage.connect(messages.append)
+    _pick(view.period.end_edit, 1, 15)
+
+    target = tmp_path / "january.csv"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(target), "CSV files (*.csv)"),
+    )
+    assert view._export_table() == target
+
+    frame = pd.read_csv(target)
+    # One row per Hs range of the period: Hs stops at 3 m, and July is gone.
+    assert len(frame) == 13
+    assert frame["Total"].tolist()[12] == 50.0
+    assert frame["Total"].sum() == pytest.approx(100.0)
+    assert messages == [
+        "Exported 13 Hs range(s) x 8 Tp range(s) (1 January to 15 January) "
+        "to january.csv."
+    ]
     window.close()
 
 

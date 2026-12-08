@@ -9,12 +9,21 @@ over to build a finer or coarser table. The table itself has one row per range, 
 lower and upper bound in two columns under one centred caption (``Hs (m)``), one
 column per month and a last column for the whole record, set apart by a strong rule.
 
+Beside the step, two **period** controls named *Begin* and *End* say which part of
+the year the table describes: each holds a day of the year - a month and a day,
+never a year (:mod:`app.views.month_day_calendar`) - and the table counts only the
+samples whose own date lies between them, so a period narrower than the year mixes
+the same days of *every* year of the record. The table opens on the whole year
+(1 January to 31 December), *Begin* is midnight of its day and *End* the last second
+of its, and a *Begin* the user pushes past *End* becomes that end - a period of
+exactly one day rather than one the analysis would have to refuse.
+
 Two buttons sit at the right of the controls: *Export table as...* writes the table
 on screen to a CSV file (:func:`~app.analysis.exceedance.exceedance_frame` supplies
 the columns) and *Show graph* opens the exceedance curves of the same numbers - one
 line per month plus a thicker one for the whole record (see
 :mod:`app.views.exceedance_chart`). Both stay disabled until there is a table, and an
-open graph follows the tab when the variable or the step changes.
+open graph follows the tab when the variable, the step or the period changes.
 
 Under the table, *Colour scale* tints every percentage cell by its value
 (:mod:`app.views.heat`) and shows the legend of the ramp - the strongest shade is the
@@ -44,10 +53,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..analysis.exceedance import (
+    FULL_YEAR_BEGIN,
+    FULL_YEAR_END,
     available_fields,
     exceedance_frame,
     field_spec,
     monthly_exceedance,
+    period_slug,
 )
 from ..models.metocean import MetoceanFormatError, write_csv_frame
 from .exceedance_chart import ExceedanceChartDialog
@@ -59,6 +71,7 @@ from .exceedance_table_model import (
     ExceedanceTableModel,
 )
 from .heat import HeatPalette, HeatScale
+from .month_day_calendar import PeriodFields
 from .range_table import (
     BOUND_PADDING,
     DIVIDER_WIDTH,
@@ -182,6 +195,16 @@ class ExceedanceView(QWidget):
         )
         self.step_spin.valueChanged.connect(self._refresh)
         controls.addWidget(self.step_spin)
+        controls.addSpacing(24)
+
+        # The period the table covers, as two days of the year: no year is offered
+        # or printed anywhere. The pair and its rule are shared with the Hs-Tp tab
+        # (see views/month_day_calendar); *Begin* is midnight of its day, *End* the
+        # last second of its, so both ends of a day count.
+        self.period = PeriodFields()
+        self.period.set_month_day(FULL_YEAR_BEGIN, FULL_YEAR_END)
+        self.period.periodChanged.connect(self._refresh)
+        controls.addWidget(self.period)
         controls.addStretch(1)
 
         # Both act on the table below, so they stay grey until there is one.
@@ -252,6 +275,7 @@ class ExceedanceView(QWidget):
 
         self.field_combo.setEnabled(False)
         self.step_spin.setEnabled(False)
+        self.period.setEnabled(False)
         # Nothing to shade and nothing to describe before a file is loaded.
         self.heat_check.setEnabled(False)
         self.heat_scale.setVisible(False)
@@ -263,7 +287,9 @@ class ExceedanceView(QWidget):
         The variable picker only lists the quantities the file actually contains and
         keeps the current choice when the newly loaded file has it too. The step is
         re-set to the variable's default only when the variable changes, so a step
-        typed by the user survives a re-binding or a row deletion in the preview.
+        typed by the user survives a re-binding or a row deletion in the preview -
+        and the period survives it the same way, because it says which days of the
+        year are of interest, not which file is open.
         """
         previous = self.field_combo.currentData()
         self.series = series
@@ -279,6 +305,7 @@ class ExceedanceView(QWidget):
         can_analyse = self.field_combo.count() > 0
         self.field_combo.setEnabled(can_analyse)
         self.step_spin.setEnabled(can_analyse)
+        self.period.setEnabled(can_analyse)
         if self.field_combo.currentData() != previous:
             self._set_default_step()
         self._refresh()
@@ -326,7 +353,7 @@ class ExceedanceView(QWidget):
             self.table.setColumnWidth(column, width)
 
     def _refresh(self, *_args) -> None:
-        """Rebuild the table for the current variable and range step."""
+        """Rebuild the table for the current variable, range step and period."""
         self.analysis = None
         self.table_model.set_table(None)
         field_name = self.field_combo.currentData()
@@ -337,7 +364,10 @@ class ExceedanceView(QWidget):
 
         try:
             analysis = monthly_exceedance(
-                self.series, field_name, self.step_spin.value()
+                self.series,
+                field_name,
+                self.step_spin.value(),
+                *self.period.month_day(),
             )
         except ValueError as exc:  # the quantity vanished from the series
             self.summary_label.setText(str(exc))
@@ -398,25 +428,29 @@ class ExceedanceView(QWidget):
         self._export_dir = Path(folder) if folder else Path.home()
 
     def _default_export_path(self) -> Path:
-        """``<variable>_exceedance.csv`` in the folder of the imported file.
+        """``<variable>_exceedance_<period>.csv`` in the folder of the imported file.
 
         The dialog opens where the analysed CSV was read from, so the export lands
         beside its source. A series without a file (built in memory) falls back to
         the folder of the last export - the one remembered from the previous run
-        until this session exports something itself.
+        until this session exports something itself. The period is part of the name
+        (``hs_exceedance_1Jan-31Dec.csv``), because the file itself carries no date
+        and two periods would otherwise overwrite each other.
         """
         field_name = self.analysis.field_name if self.analysis else "exceedance"
         source = getattr(self.series, "source_path", None)
         folder = Path(source).parent if source is not None else self._export_dir
-        return folder / f"{field_name}_exceedance.csv"
+        period = period_slug(*self.period.month_day())
+        return folder / f"{field_name}_exceedance_{period}.csv"
 
     def _export_table(self) -> Path | None:
         """Ask for a file name and write the table on screen there.
 
         The file holds what the table shows - one row per range with its two bounds,
         then the twelve months and the year - so it can be opened as-is in a
-        spreadsheet. Returns the file written, or ``None`` when the user cancelled
-        or nothing has been analysed.
+        spreadsheet. The days the table covers are not part of it (the file is
+        numbers only), so the status bar names them instead. Returns the file
+        written, or ``None`` when the user cancelled or nothing has been analysed.
         """
         table = self.analysis
         if table is None:
@@ -438,8 +472,10 @@ class ExceedanceView(QWidget):
             return None
         self._export_dir = target.parent
         self.folderUsed.emit(target.parent)
+        # A table of a few days says which ones: the file holds no date itself.
+        period = "" if table.is_full_year else f" ({table.period_label})"
         self.statusMessage.emit(
-            f"Exported {table.band_count} range(s) to {target.name}."
+            f"Exported {table.band_count} range(s){period} to {target.name}."
         )
         return target
 

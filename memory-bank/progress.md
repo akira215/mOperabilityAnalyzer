@@ -36,9 +36,11 @@
     `remove_negatives_refusal`, `remove_above_refusal`); its
     file verbs live in the **Metocean data** menu (`recordShown` brings tab 1 forward).
   - **Exceedance**: range table (bounds under one caption, a month per column, a bold `Year` behind a
-    rule, an editable step), CSV export, curves (a check box each, Linear / Logarithmic y), the tint.
-  - **Hs / Tp**: the joint table (Hs down, Tp across, a three-row header, a bold moving *Total*
-    column), its own steps and CSV export, the same tint.
+    rule, an editable step), a **period** chosen with *Begin* / *End* (yearless calendar fields,
+    `PeriodFields` in `views/month_day_calendar.py`), CSV export named after the period, curves
+    (a check box each, Linear / Logarithmic y), the tint.
+  - **Hs / Tp**: the joint table (Hs down, Tp across, a three-row header, bold moving *Total*), its own
+    steps, the same *Begin* / *End* period as tab 2, CSV export, the same tint.
   - **Activities**: one `TaskSequence` edited through a painted Gantt (hour ruler, arrows with their
     `FS` / `SS` / `FF` badge, a **coupled pair in red** - `CO` badge, padlock - drag to reorder or
     link), a table (duration, costs, planned start / end, predecessors), a detail panel and per-task
@@ -86,12 +88,9 @@
 - **Packaged release, published** (`packaging/`, `releases/`, `.github/workflows/release.yml`) - one
   *onedir* bundle per platform (`make_release.py`: CMake + Ninja -> PyInstaller -> `--selftest` gate
   -> zip / tar.gz -> `SHA256SUMS.txt`), `install.sh` on Linux, CI on windows-latest / ubuntu-22.04 /
-  macos-15-intel; Windows also gets a per-user Inno Setup installer (`.iss`: no admin, uninstaller,
-  its own Start-menu group, same-version reinstall and a silent uninstall of an older version). The
-  `.iss` is compiled *and* exercised here with the runner's Inno Setup 6.7.1: silent install ->
-  same-version reinstall -> uninstall through the registered `UninstallString` leaves no folder,
-  uninstall key or shortcut behind.
-- **Tests** (`tests/`) - **514 passed, 0 skipped** (~12 s): the models and their refusals, both
+  macos-15-intel, plus a per-user Inno Setup installer on Windows (no admin, uninstaller, own
+  Start-menu group, silent upgrade of an older version); compiled *and* exercised here.
+- **Tests** (`tests/`) - **544 passed, 0 skipped** (~13 s): the models and their refusals, both
   analyses, the linked model (equation 6.1 by hand, figures 6.6 / 6.10, §6.4.3's coupled pair and
   §6.4.4 type 1's group counted by hand, determinism), the daily grids, the project document, the
   remembered state, the bridge against the real DLL, the gap filler, tables / exports / charts / tabs.
@@ -112,24 +111,20 @@
 ## Current Status
 
 - **The Simulation menu owns the run**: *Simulation Settings...* edits the years, step, linked mode,
-  runs a day and points a month with help on every field; *Run Simulation* sweeps them (enabled only
-  with a record and a plan) and brings tab 5 forward. The tab carries none of those controls.
+  runs a day and points a month; *Run Simulation* sweeps them and brings tab 5 forward.
 - **The linked model is the only core** and the five tabs all work; the old `run_simulation` core and
   the Results tab were deleted.
-- `python -m pytest tests -q` -> **514 passed, 0 skipped** (~12 s; the interpreter sometimes exits
+- `python -m pytest tests -q` -> **544 passed, 0 skipped** (~13 s; the interpreter sometimes exits
   0xC0000005 on Qt/core teardown, which a pristine HEAD worktree reproduces);
   `./core/build/markov_selftest.exe` -> **all checks passed** (exit 0).
-- **v0.3.0 is published** on GitHub (tag `v0.3.0`, CI run 47671999599, all four jobs green) with
-  `win-installer.exe` (52.9 MB), `win-portable.zip` (76.0 MB), `linux-x64.tar.gz` (111.9 MB),
-  `macos-x64.tar.gz` (63.1 MB) and `SHA256SUMS.txt`, committed in `releases/v0.3.0/`. **v0.2.0**
-  (`windows-x64` 77.8 MB, linux 114.6 MB, macos 64.6 MB) and **v0.1.0** remain published beside it;
-  `macos-arm64` was refused by the runner plan (`optional`, as in 0.1.0). The CI Linux tarball runs
-  `--selftest` in WSL, the Windows installer was installed, reinstalled and removed here, and the
-  macOS `.app` has never been launched - only built.
-- **A session is one `.mopr`**: *Save project* writes the record, the plan and the run together - the
-  table's ECDF rows, the monthly analysis's numbers and the daily graph's six curves - and *Open
-  project* restores all five tabs (tab 5's monthly frame and *Show graph* included) without
-  simulating anything.
+- **v0.3.0 is published** (tag `v0.3.0`, CI run 47671999599, all four jobs green) with
+  `win-installer.exe`, `win-portable.zip`, `linux-x64.tar.gz`, `macos-x64.tar.gz` and
+  `SHA256SUMS.txt` in `releases/v0.3.0/`; v0.2.0 and v0.1.0 remain beside it (`macos-arm64`
+  refused by the runner plan). The CI Linux tarball runs `--selftest` in WSL, the Windows
+  installer was installed / reinstalled / removed here, the macOS `.app` was only built.
+- **A session is one `.mopr`**: *Save project* writes the record, the plan and the run (ECDF rows,
+  the monthly numbers, the daily curves) and *Open project* restores all five tabs - tab 5's monthly
+  frame and *Show graph* included - without simulating anything.
 - **Both case studies are checked by tools**: `check_case_study_ch7.py` reproduces tables 7.1 / 7.3
   (185 / 157 / 128 / 118 h) and `check_case_study_ch6.py` 6.4.1 / 6.4.2 to 0.2 points (and 6.10).
 - **`roadmap.md` holds only what is open**, and `README.md` documents the layout, the build, the CSV
@@ -138,18 +133,15 @@
 ## Known Issues / Notes
 
 - **The NOAA hindcast carries NDBC's 99.0 sentinels as measurements**: 2 250 samples hold Hs = Tp =
-  99.0, so percentiles above P99 read 99.0. *Remove above* (Hs, 99 m) is the one press that drops the
-  sentinels themselves, which is what the P99+ percentiles of that record are reading. The hourly
-  export's spline no longer invents rows below zero (resample and fill floor invented samples at 0
-  tangentially, `_tangential_floor`); the record's own **measured** negative waves still need *Remove
-  Negatives*.
+  99.0, so percentiles above P99 read 99.0; *Remove above* (Hs, 99 m) is the one press that drops
+  them. Invented samples are floored at 0 tangentially (`_tangential_floor`); the record's own
+  **measured** negatives still need *Remove Negatives*.
 - **The chains are first order, and the thesis's were not**: its order test (appendix C.3.1) kept
   order 6, so a curve here is lower than the thesis's where the window is rare (A: 78 / 324 / 352 h at
   P50 / P90 / P95). Teaching `estimate_markov` and `model.cpp` a higher order is the open item.
-- **The last row of the downtime table is the largest simulated year, not a bound**: the grid stops on
-  the first value *above* the largest sample (F = 100 %), so it grows with the number of years (241 h
-  at 1000, 457 h at 10 000); a **censored** year is left out (NaN), so a record that never lets an
-  operation work produces no table at all - the tab says so.
+- **The last row of the downtime table is the largest simulated year, not a bound**: the grid stops
+  on the first value *above* the largest sample (F = 100 %), so it grows with the number of years;
+  a **censored** year is left out (NaN), so a record that never lets an operation work has no table.
 - **A run's timestep must be the record's interval** - the estimator counts transitions between the
   file's samples, so `linked_inputs` raises `LinkedModelError` when the requested step differs (a
   6-hourly hindcast models a 4 h operation as 6 h: chapter 7's 185 h become 234 h, +26 %);

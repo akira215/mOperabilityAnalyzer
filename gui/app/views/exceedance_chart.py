@@ -284,10 +284,16 @@ class ExceedanceChartDialog(QDialog):
     def set_table(self, table: MonthlyExceedance) -> None:
         """Draw the curves of ``table`` (also used when the tab re-analyses)."""
         self.table = table
-        self.setWindowTitle(f"Exceedance graph - {table.label} ({table.unit})")
+        # A table narrower than the year names its days in both titles: the curves
+        # of "1 March to 15 May" are not the curves of the whole record.
+        period = "" if table.is_full_year else f" - {table.period_label}"
+        self.setWindowTitle(
+            f"Exceedance graph - {table.label} ({table.unit}){period}"
+        )
         self.chart.setTitle(
             f"{table.label}: share of the samples at or above each value "
             f"(ranges of {table.step:g} {table.unit})"
+            + ("" if table.is_full_year else f"{period}, in every year")
         )
         self.axis_x.setTitleText(f"{table.label} ({table.unit})")
         self.chart.removeAllSeries()

@@ -10,9 +10,14 @@ the upper band, and only the last band closed on both ends.
 
 Every percentage is relative to the samples that carry **both** values, so the
 cells add up to 100 % and the row totals (the *Total* column of the tab) are the
-share of the record in each Hs band, whatever the period. Samples missing Hs or
-Tp enter neither the numerators nor the denominator; they are counted as
-``ignored`` so the tab can say so.
+share of the period in each Hs band. Samples missing Hs or Tp enter neither the
+numerators nor the denominator; they are counted as ``ignored`` so the tab can say
+so.
+
+A table covers a **period of the year** like the exceedance tab's: ``begin`` and
+``end`` name a day of the year - ``(month, day)``, no year - and only the samples
+whose own date lies between them are counted, so a period narrower than the year
+mixes the same days of **every** year of the record.
 """
 from __future__ import annotations
 
@@ -22,7 +27,18 @@ import numpy as np
 import pandas as pd
 
 from ..models.metocean import MetoceanSeries
-from .exceedance import band_indices, range_edges, range_labels
+from .exceedance import (
+    FULL_YEAR_BEGIN,
+    FULL_YEAR_END,
+    DayOfYear,
+    band_indices,
+    checked_period,
+    day_label,
+    period_label,
+    period_mask,
+    range_edges,
+    range_labels,
+)
 
 #: Variables the table is built from: (label, unit, default band width). Hs keeps
 #: the exceedance tab's own default; a 1 s period band leaves a real hindcast with
@@ -49,6 +65,8 @@ class HsTpJointTable:
     ignored: int  # samples without Hs, without Tp, or without either
     hs_maximum: float  # largest observed Hs (0.0 when there is no sample)
     tp_maximum: float  # largest observed Tp (0.0 when there is no sample)
+    begin: DayOfYear = FULL_YEAR_BEGIN  # first day the table covers
+    end: DayOfYear = FULL_YEAR_END  # last day it covers, both in every year
 
     @property
     def hs_count(self) -> int:
@@ -61,6 +79,21 @@ class HsTpJointTable:
         return int(self.tp_totals.size)
 
     @property
+    def is_full_year(self) -> bool:
+        """True while the table covers the whole calendar year."""
+        return (self.begin, self.end) == (FULL_YEAR_BEGIN, FULL_YEAR_END)
+
+    @property
+    def period_label(self) -> str:
+        """``"1 March to 15 May"`` - the days the table covers, every year."""
+        return period_label(self.begin, self.end)
+
+    @property
+    def period_count(self) -> int:
+        """Samples dated inside the period, with or without both values."""
+        return self.sample_count + self.ignored
+
+    @property
     def hs_labels(self) -> tuple[str, ...]:
         """``("0-0.25", "0.25-0.5", ...)`` - one label per Hs band."""
         return range_labels(self.hs_edges)
@@ -71,14 +104,20 @@ class HsTpJointTable:
         return range_labels(self.tp_edges)
 
     def summary(self) -> str:
-        """One line describing the sample count, the maxima and the bands."""
+        """One line: the period, the sample count, the maxima and the bands."""
+        if self.is_full_year:
+            period = ""
+        elif self.begin == self.end:
+            period = f" on {day_label(self.begin)} of every year"
+        else:
+            period = f" from {self.period_label} of every year"
         if self.sample_count == 0:
-            text = f"No sample carries both {HS_LABEL} and {TP_LABEL}."
+            text = f"No sample carries both {HS_LABEL} and {TP_LABEL}{period}."
         else:
             text = (
                 f"{HS_LABEL}-{TP_LABEL}: {self.sample_count:,} sample(s) with both "
-                f"values, {HS_LABEL} maximum {self.hs_maximum:.2f} {HS_UNIT} in rows "
-                f"of {self.hs_step:g} {HS_UNIT} from {self.hs_edges[0]:g} to "
+                f"values{period}, {HS_LABEL} maximum {self.hs_maximum:.2f} {HS_UNIT} "
+                f"in rows of {self.hs_step:g} {HS_UNIT} from {self.hs_edges[0]:g} to "
                 f"{self.hs_edges[-1]:g}, {TP_LABEL} maximum {self.tp_maximum:.2f} "
                 f"{TP_UNIT} in columns of {self.tp_step:g} {TP_UNIT} from "
                 f"{self.tp_edges[0]:g} to {self.tp_edges[-1]:g}. Every cell and the "
@@ -103,13 +142,19 @@ def hs_tp_table(
     series: MetoceanSeries,
     hs_step: float | None = None,
     tp_step: float | None = None,
+    begin: DayOfYear | None = None,
+    end: DayOfYear | None = None,
 ) -> HsTpJointTable:
     """Joint Hs-Tp table of ``series``: one row per Hs band, one column per Tp band.
 
     ``hs_step`` and ``tp_step`` are the widths of the bands and default to
     :data:`HS_STEP` (0.25 m, the exceedance tab's Hs default) and :data:`TP_STEP`
-    (1 s). Raises ``ValueError`` when the series does not carry both quantities, or
-    when a step is not a positive number.
+    (1 s). ``begin`` / ``end`` name the two days of the year the table covers -
+    ``(1, 1)`` to ``(12, 31)`` by default, the whole year: only the samples whose
+    own date lies between them are counted, so a narrower period mixes the same
+    days of every year of the record. Raises ``ValueError`` when the series does not
+    carry both quantities, when a step is not a positive number, or when the period
+    is not a pair of days in order.
     """
     if series is None or series.hs is None or series.tp is None:
         raise ValueError(
@@ -118,9 +163,17 @@ def hs_tp_table(
         )
     hs_step = _step(HS_STEP if hs_step is None else hs_step, HS_LABEL)
     tp_step = _step(TP_STEP if tp_step is None else tp_step, TP_LABEL)
+    begin, end = checked_period(
+        FULL_YEAR_BEGIN if begin is None else begin,
+        FULL_YEAR_END if end is None else end,
+    )
 
     hs = np.asarray(series.hs, dtype=float)
     tp = np.asarray(series.tp, dtype=float)
+    # Only the samples dated inside the period take part (a timestamp that could
+    # not be read has no date, so the mask drops it).
+    inside = period_mask(series.timestamps, begin, end)
+    hs, tp = hs[inside], tp[inside]
     valid = np.isfinite(hs) & np.isfinite(tp)
     pair_hs, pair_tp = hs[valid], tp[valid]
     ignored = int(hs.size - pair_hs.size)
@@ -158,6 +211,8 @@ def hs_tp_table(
         ignored=ignored,
         hs_maximum=hs_maximum,
         tp_maximum=tp_maximum,
+        begin=begin,
+        end=end,
     )
 
 

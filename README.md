@@ -450,12 +450,26 @@ the months by a strong vertical rule and written in bold. All numbers are centre
 their cell. A cell holds the percentage of that month's samples falling in that band,
 so every month column adds up to 100 %. A sample exactly on a boundary counts in the
 upper band (0.25 m is in the `0.25` -> `0.5` row), a month without samples shows `-`
-instead of a misleading 0 %, and **Year** is relative to every sample of the record
+instead of a misleading 0 %, and **Year** is relative to every sample of the period
 (the sample-weighted total of the month columns). Samples without a value are left out
 of both counts and reported under the table. The tab follows the preview (deleting a
 row or re-binding a column updates the table) and, like the preview, it is a lazy
 model, so even a file whose current column carries a 10 000 m/s "missing" sentinel
 stays responsive.
+
+The part of the year the table describes is chosen with **Begin** and **End**, two
+calendar fields beside the step, and **neither of them offers a year**: each holds a
+*day of the year*, picked from a month grid whose own header is the month name with a
+*Prev* / *Next* pair — a calendar without a year has nowhere to run, so December wraps
+to January, and the grid is drawn for a leap year so **29 February** can be picked. The
+table opens on the whole year, `1 January` to `31 December`; *Begin* means 00:00:00 of
+its day and *End* 23:59:59 of its, and only the samples whose own date falls inside the
+period are counted — a period narrower than the year therefore mixes the same days of
+**every** year of the file, and the bands follow the narrowed maximum. A *Begin* pushed
+past *End* becomes that end, i.e. a period of exactly one day. The line under the table
+names the days on screen, the status bar names them in an export, and an open graph
+carries them in its title, so a table of a few days is never mistaken for the whole
+record.
 
 Under the table, **Colour scale** turns on a **heat map** of the numbers it prints:
 every percentage cell is tinted with the palette chosen in **Settings > Heatmap...**
@@ -480,8 +494,10 @@ with its two bounds, the twelve months under their full name and the **Year** co
 with the two decimals the table shows. A month without samples stays empty rather
 than `-`, so every percentage column keeps a numeric type and can be summed straight
 away. The file is reported in the status bar, and the dialog opens in the folder the
-analysed CSV was read from (`<variable>_exceedance.csv`), so the export lands beside
-its source; a series without a file falls back to the folder of the last export.
+analysed CSV was read from, under a name that carries its variable and its period
+(`hs_exceedance_1Jan-31Dec.csv`), so the export lands beside its source and two
+periods cannot overwrite each other; a series without a file falls back to the folder
+of the last export.
 **Show graph** draws the **exceedance curves** of the same numbers: the value on the
 x axis (`0`, `0.25`, `0.5`, ... for Hs), the share of the samples **at or above** it in
 percent on the y axis (the full 0-100 % scale, gridded every 10 %), **one curve per
@@ -519,10 +535,20 @@ bold and set apart by the same strong rule as the Year column. Only the samples 
 carry **both** values enter the table (a sample on a boundary counts in the upper
 bands of both quantities); those missing one of them are left out and reported under
 it. **Export table as...** writes the table on screen to a CSV file
-(`hs_tp_table.csv`, proposed beside the imported file): one row per Hs band with its
-two bounds, one column per Tp band - named after the band, `Tp (s) 6-7`, since a CSV
-has a single header row - and the Total column. The tab follows the preview too, so a
-deleted row or a re-bound column updates it, and the two typed steps are kept.
+(`hs_tp_table_1Jan-31Dec.csv` - the period is part of the name - proposed beside the
+imported file): one row per Hs band with its two bounds, one column per Tp band - named
+after the band, `Tp (s) 6-7`, since a CSV has a single header row - and the Total
+column. The tab follows the preview too, so a deleted row or a re-bound column updates
+it, and the two typed steps are kept.
+
+The part of the year it describes is chosen with the **same `Begin` / `End` pair** the
+exceedance tab shows - a day of the year each, no year anywhere, whole year by default,
+*Begin* at midnight of its day and *End* at 23:59:59, and a *Begin* pushed past *End*
+becoming that end - and only the samples dated inside it are counted, of **every** year
+of the file. The cells, the **Total** column and both bands follow the period, the line
+under the table names the days it covers, and the status bar names them in an export.
+Each tab keeps **its own period**, so tab 3 can describe a season while tab 2 still
+reads the whole record.
 
 The same **Colour scale** sits under this table and tints its grid: each cell takes
 the palette's colour at the depth of its share of the **grid** (the row totals are

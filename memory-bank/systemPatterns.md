@@ -83,6 +83,14 @@ Layered, with the heavy computation isolated from the UI:
   one centre per band (`band_edges` / `band_centres` / `band_indices`), `exceedance.py` owns it.
 - **Exceedance is a per-month band frequency**: shares per band and month plus the record's total in the
   last column (so `Year` is sample-weighted); `exceeding_percentages()` sums a row top-down (NaN month).
+- **An exceedance table covers a period of the year, and a period has no year**: `begin` / `end` are
+  `(month, day)` pairs (`DayOfYear`), ordered by `day_key = month * 100 + day`, so one `period_mask`
+  keeps the same days of **every** year; the month is cast to int *after* masking (a `NaT` reads a NaN
+  month on pandas 3). `checked_period` refuses an impossible or reversed period; the
+  `PeriodFields` pair of `views/month_day_calendar` (one per tab) clamps a reversed one to a
+  single day, and `period_label` / `period_slug` name the days in the summary, the export
+  status message, the graph title and the default file name
+  (`hs_exceedance_1Jan-31Dec.csv`); `analysis/hstp.py` reads the same mask.
 - **A plan is one sequence, three views**: `TaskSequence` is the only owner (`Activity` carries a `uid`,
   an `ExecutionMode` and uid-keyed `links`, a cycle refused *before* any mutation); `LinkKind.label` speaks.
 - **The Gantt axis is planned elapsed hours**: `planned_schedule` walks `topological_order()` - a fan-in
